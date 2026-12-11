@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 — 2026-12-11
+
+- Minimum iOS is now 15. Current Xcode can no longer build for iOS 14, so CocoaPods could not validate 0.1.0.
+- Live API test (`LiveAPITests`), run only when `MAPSOCKET_LIVE_PK` is set.
+
 ## 0.1.0 — 2026-12-11
 
 First release.

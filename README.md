@@ -7,7 +7,7 @@ Location tracking, geofence events, trips, places and elevation for iOS apps, on
 - Geofence, place, country/state and trip events, through a delegate or an `AsyncStream`
 - Offline queue (replayed in order), automatic retries, stationary detection, mock-location flag
 - `getContext`, `searchPlaces`, `getElevation`, trips
-- iOS 14+, Swift 5.9, no dependencies
+- iOS 15+, Swift 5.9, no dependencies
 
 ## Install
 
@@ -15,13 +15,13 @@ Location tracking, geofence events, trips, places and elevation for iOS apps, on
 `https://github.com/mapsocket/mapsocket-ios`, then add the `MapSocket` library. Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/mapsocket/mapsocket-ios", from: "0.1.0")
+.package(url: "https://github.com/mapsocket/mapsocket-ios", from: "0.1.1")
 ```
 
 **CocoaPods.**
 
 ```ruby
-pod 'MapSocket', :git => 'https://github.com/mapsocket/mapsocket-ios.git', :tag => '0.1.0'
+pod 'MapSocket', :git => 'https://github.com/mapsocket/mapsocket-ios.git', :tag => '0.1.1'
 ```
 
 (Nothing is published to a registry yet.)
@@ -144,8 +144,8 @@ set only with Always permission and the `location` background mode.
 
 - Fixes older than 2 minutes or less accurate than 1,000 m are never sent (`trackOnce` throws `location_skipped`).
 - `stopped=true` once the device has stayed within ~75 m for 3 minutes.
-- `foreground` from the app state; `mocked` from `CLLocation.sourceInformation.isSimulatedBySoftware` (iOS 15+;
-  omitted on iOS 14); `deviceType`, `deviceOS`, `deviceMake`, `deviceModel` and a per-install `deviceId` filled in.
+- `foreground` from the app state; `mocked` from `CLLocation.sourceInformation.isSimulatedBySoftware`;
+  `deviceType`, `deviceOS`, `deviceMake`, `deviceModel` and a per-install `deviceId` filled in.
 - Failed calls that can succeed later (offline, 429 `rate_limited`, 502/503/504) are queued — up to 50, oldest dropped,
   in `Application Support/MapSocket/queue.json` — and replayed in order, with their original `recordedAt`, before the
   next location is sent. Calls the API rejects for good (4xx) are not queued.

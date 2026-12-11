@@ -31,7 +31,7 @@ final class RequestBuildingTests: XCTestCase {
         XCTAssertEqual(r.request.httpMethod, "POST")
         XCTAssertEqual(r.request.url?.absoluteString, "https://api.mapsocket.test/v1/track")
         XCTAssertEqual(r.request.value(forHTTPHeaderField: "Authorization"), "pk_live_example")
-        XCTAssertEqual(r.request.value(forHTTPHeaderField: "User-Agent"), "mapsocket-ios/0.1.0")
+        XCTAssertEqual(r.request.value(forHTTPHeaderField: "User-Agent"), "mapsocket-ios/0.1.1")
         XCTAssertEqual(r.request.value(forHTTPHeaderField: "Content-Type"), "application/json")
 
         let body = try XCTUnwrap(r.json)

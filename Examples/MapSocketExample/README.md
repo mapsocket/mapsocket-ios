@@ -5,7 +5,7 @@ event, location and error from `MapSocket.events`.
 
 To run it:
 
-1. In Xcode, create a new iOS App (SwiftUI, iOS 14+) and delete its generated `App` and `ContentView` files.
+1. In Xcode, create a new iOS App (SwiftUI, iOS 15+) and delete its generated `App` and `ContentView` files.
 2. Add the three Swift files from this folder to the target.
 3. File → Add Package Dependencies… → Add Local… → pick the root of this repository; add the `MapSocket` library.
 4. Merge the keys from `Info.plist` into the target's Info (or Signing & Capabilities → Background Modes →
