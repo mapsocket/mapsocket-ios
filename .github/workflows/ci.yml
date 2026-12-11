@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  macos:
+    name: macOS (swift test + iOS Simulator)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versions
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: swift build
+        run: swift build
+
+      - name: swift test (MapSocketCore + facade on macOS)
+        run: swift test
+
+      - name: Pick an iPhone simulator
+        id: sim
+        run: |
+          # Prefer iPhone 15 when the runner has it; otherwise the first available iPhone.
+          if xcrun simctl list devices available | grep -q "iPhone 15 ("; then
+            name="iPhone 15"
+          else
+            name=$(xcrun simctl list devices available | grep -E "^\s+iPhone" | head -1 | sed -E 's/^ +(.*) \([0-9A-F-]+\).*/\1/')
+          fi
+          echo "Using simulator: $name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: xcodebuild test (iOS Simulator)
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -scheme MapSocket \
+            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }}" \
+            CODE_SIGNING_ALLOWED=NO
+
+  linux:
+    name: Linux (swift test, platform-independent core)
+    runs-on: ubuntu-latest
+    container: swift:5.9
+    steps:
+      - uses: actions/checkout@v4
+      - name: swift build
+        run: swift build
+      - name: swift test
+        run: swift test

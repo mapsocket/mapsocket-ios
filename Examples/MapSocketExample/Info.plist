@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- The keys the MapSocket SDK needs. Merge them into your app's Info.plist. -->
+<dict>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Your location is used to show nearby places and to detect when you arrive at a store.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Your location is used in the background to detect when you arrive at or leave a store, even when the app is closed.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
+</dict>
+</plist>

@@ -1,0 +1,21 @@
+# Changelog
+
+## 0.1.0 — 2026-12-11
+
+First release.
+
+- `MapSocket.initialize(publishableKey:options:)` with `baseUrl`, `logLevel`, `timeout`; refuses secret (`sk_`) keys.
+- User state: `setUserId`, `getUserId`, `setDescription`, `setMetadata`, persisted in `UserDefaults`.
+- `requestPermissions(background:)` (When In Use, then Always), async and completion-handler variants.
+- `trackOnce()` (async and completion-handler variants) and background tracking with `startTracking(options:)` /
+  `stopTracking()` / `isTracking`: presets `efficient` (significant-change), `responsive`, `continuous`, or custom
+  `desiredIntervalSeconds` / `distanceFilterMeters` / `desiredAccuracy`. Tracking resumes after an app restart.
+- Skip rules (fixes older than 2 minutes or less accurate than 1,000 m are not sent), stationary detection
+  (`stopped=true`), `foreground` from app state, `mocked` from `isSimulatedBySoftware` (iOS 15+), device fields filled in.
+- Offline queue: failed track calls (up to 50, oldest dropped) are kept in Application Support and replayed in order
+  with their original `recordedAt`.
+- Retries with exponential backoff and jitter on 429 `rate_limited` (honouring `Retry-After`), 502/503/504 and network
+  errors.
+- `MapSocketDelegate` and `MapSocket.events` (`AsyncStream`).
+- `getContext`, `searchPlaces`, `getElevation`, `startTrip`, `updateTrip`, `completeTrip`, `cancelTrip`.
+- Swift Package (iOS 14+, Swift 5.9) and CocoaPods podspec.
