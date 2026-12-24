@@ -50,6 +50,8 @@ final class RequestBuildingTests: XCTestCase {
         XCTAssertEqual(body["deviceModel"] as? String, "iPhone15,2")
         XCTAssertEqual(body["deviceId"] as? String, client.deviceId)
         XCTAssertNil(body["mocked"], "mocked is omitted when the OS can't tell")
+        XCTAssertEqual(body["speed"] as? Double, 3)
+        XCTAssertNil(body["course"], "course is omitted when the fix has none")
         let recordedAt = try XCTUnwrap(body["recordedAt"] as? String)
         XCTAssertTrue(recordedAt.hasSuffix("Z"))
         XCTAssertEqual(recordedAt, "2027-01-15T07:59:55.000Z")

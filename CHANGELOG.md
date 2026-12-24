@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Track calls now send `speed` (m/s) and `course` (degrees) from the fix, left out when CoreLocation reports them as
+  unknown. `speed` was already read from the fix but not sent. `LocationFix` gains `course`.
+- Track calls send `emulator` (iOS Simulator) and `rooted` (best-effort jailbreak check) for MapSocket's fraud score.
+  They never block or change anything on the device. `DeviceInfo` gains `emulator` and `rooted`.
+
 ## 0.1.1 — 2026-12-11
 
 - Minimum iOS is now 15. Current Xcode can no longer build for iOS 14, so CocoaPods could not validate 0.1.0.

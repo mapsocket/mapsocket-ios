@@ -146,6 +146,12 @@ set only with Always permission and the `location` background mode.
 - `stopped=true` once the device has stayed within ~75 m for 3 minutes.
 - `foreground` from the app state; `mocked` from `CLLocation.sourceInformation.isSimulatedBySoftware`;
   `deviceType`, `deviceOS`, `deviceMake`, `deviceModel` and a per-install `deviceId` filled in.
+- `speed` (m/s) and `course` (degrees, 0–360) from the fix; left out when CoreLocation reports them as unknown
+  (negative value or negative accuracy).
+- `emulator`: `true` in the iOS Simulator. `rooted`: a best-effort jailbreak check (files such as
+  `/Applications/Cydia.app`, `/bin/bash`, `/var/jb`, or the app being able to write to `/private`); not sent from the
+  Simulator or when an iPad app runs on a Mac. Both only add to MapSocket's server-side fraud score: the SDK never
+  blocks or behaves differently on the device because of them. No extra permissions or Info.plist entries needed.
 - Failed calls that can succeed later (offline, 429 `rate_limited`, 502/503/504) are queued — up to 50, oldest dropped,
   in `Application Support/MapSocket/queue.json` — and replayed in order, with their original `recordedAt`, before the
   next location is sent. Calls the API rejects for good (4xx) are not queued.
