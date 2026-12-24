@@ -7,7 +7,7 @@
 - Device attestation with Apple's App Attest, opt-in with `MapSocketOptions(attestation: true)` (default off; nothing
   changes for existing apps). One key per install, its key id in the Keychain (this device only); attested once, then
   assertions, against `POST /v1/fraud/challenge` and `POST /v1/fraud/attest`. Runs in the background at start-up and
-  when the verdict expires, with backoff (1 h doubling to 24 h; 24 h when the project isn't set up or the plan
+  shortly before the verdict expires (`max(10 min, 10 %` of its lifetime, from server times), with backoff (1 h doubling to 24 h; 24 h when the project isn't set up or the plan
   doesn't include it), re-keys once on `DCError.invalidKey` or `409 attestation_key_unknown`, never delays tracking,
   and skips silently in the Simulator, on a Mac and on unsupported devices. Needs the App Attest capability and the
   Team ID and bundle ID in the MapSocket dashboard (see the README).

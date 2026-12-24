@@ -88,8 +88,9 @@ private let attestPath = "/v1/fraud/attest"
 private let nonce1 = "Q2hhbGxlbmdlTm9uY2VPbmUtMTIzNDU2Nzg5MGFiY2Rl"
 private let nonce2 = "Q2hhbGxlbmdlTm9uY2VUd28tMTIzNDU2Nzg5MGFiY2Rl"
 
-private func challengeJSON(_ nonce: String) -> String {
-    #"{"nonce":"\#(nonce)","expiresAt":"2027-01-15T08:05:00Z"}"#
+/// The test clock starts at 2027-01-15T08:00:00Z, so the default nonce was issued "now" by the server's clock.
+private func challengeJSON(_ nonce: String, expiresAt: String = "2027-01-15T08:05:00Z") -> String {
+    #"{"nonce":"\#(nonce)","expiresAt":"\#(expiresAt)"}"#
 }
 
 private func verdictJSON(_ verdict: String, expiresAt: Date?) -> String {
@@ -164,9 +165,9 @@ final class AttestationTests: XCTestCase {
         XCTAssertEqual(attest["attestation"] as? String, Data("attestation-k1".utf8).base64EncodedString())
         XCTAssertNil(attest["assertion"])
         XCTAssertEqual(fake.hashes.first, SHA256Digest.hash(Data(nonce1.utf8)))
-        XCTAssertEqual(scheduledDelay(a), 7 * 86_400)
+        XCTAssertEqual(scheduledDelay(a), 7 * 86_400 * 0.9, "renewed 10 % of the lifetime before expiry")
 
-        // Not due again until the verdict expires.
+        // Not due again until shortly before the verdict expires.
         let early = await a.attempt()
         XCTAssertEqual(early, .notDue)
         XCTAssertEqual(MockURLProtocol.requests.count, 2)
@@ -189,7 +190,7 @@ final class AttestationTests: XCTestCase {
         MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("failed", expiresAt: clock.now.addingTimeInterval(3 * 86_400)))
         let outcome = await a.attempt()
         XCTAssertEqual(outcome, .verdict(.failed))
-        XCTAssertEqual(scheduledDelay(a), 3 * 86_400)
+        XCTAssertEqual(scheduledDelay(a), 3 * 86_400 * 0.9)
         XCTAssertEqual(a.currentSchedule.failures, 0)
     }
 
@@ -198,7 +199,99 @@ final class AttestationTests: XCTestCase {
         MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
         MockURLProtocol.respond(path: attestPath, 200, json: #"{"verdict":"passed","expiresAt":null}"#)
         _ = await a.attempt()
-        XCTAssertEqual(scheduledDelay(a), AttestationTiming.defaultValidity)
+        XCTAssertEqual(scheduledDelay(a), AttestationTiming.defaultValidity * 0.9)
+    }
+
+    // MARK: Renewal timing
+
+    func testRenewsAheadOfExpiryUsingServerTimes() async throws {
+        // The device clock is 3 days behind the server. The lifetime (7 days) comes from the two server times,
+        // and renewal is counted from when the device got the challenge, so the skew doesn't matter.
+        let a = try attestor()
+        let serverNow = clock.now.addingTimeInterval(3 * 86_400)
+        MockURLProtocol.respond(path: challengePath, 200,
+                                json: challengeJSON(nonce1, expiresAt: ISO8601.string(from: serverNow.addingTimeInterval(300))))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: serverNow.addingTimeInterval(7 * 86_400)))
+        _ = await a.attempt()
+        XCTAssertEqual(a.currentSchedule.lifetime, 7 * 86_400)
+        XCTAssertEqual(scheduledDelay(a), 7 * 86_400 - 0.1 * 7 * 86_400)
+
+        // Due before the verdict expires, so the next track call never goes out without one.
+        clock.advance(7 * 86_400 * 0.9 - 1)
+        let early = await a.attempt()
+        XCTAssertEqual(early, .notDue)
+        clock.advance(1)
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce2))
+        let renewed = await a.attempt()
+        XCTAssertEqual(renewed, .verdict(.passed))
+    }
+
+    func testShortLifetimesRenewAtLeastTenMinutesEarly() async throws {
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(3600)))
+        _ = await a.attempt()
+        XCTAssertEqual(scheduledDelay(a), 3600 - 600)
+        XCTAssertEqual(AttestationTiming.renewLead(lifetime: 600), 300, "never more than half the lifetime")
+        XCTAssertEqual(AttestationTiming.renewLead(lifetime: 30 * 86_400), 3 * 86_400)
+    }
+
+    func testAlreadyExpiredVerdictDoesNotLoop() async throws {
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(-60)))
+        _ = await a.attempt()
+        XCTAssertEqual(scheduledDelay(a), AttestationTiming.firstBackoff)
+    }
+
+    // MARK: Clock set ahead
+
+    func testBackoffSetWhileTheClockRanAheadIsNotTrustedAfterACorrection() async throws {
+        // The clock is 90 days ahead when a 24 h off backoff is stored.
+        clock.advance(90 * 86_400)
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 409, json: errorJSON("attestation_off"))
+        _ = await a.attempt()
+        XCTAssertEqual(scheduledDelay(a), 86_400)
+
+        // The clock is corrected and the app restarts: the stored time is ~91 days ahead, which nothing schedules.
+        clock.advance(-90 * 86_400)
+        let restarted = try attestor()
+        MockURLProtocol.reset()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        let outcome = await restarted.attempt()
+        XCTAssertEqual(outcome, .verdict(.passed))
+    }
+
+    func testVerdictRenewalSetWhileTheClockRanAheadIsNotTrusted() async throws {
+        let a = try attestor()
+        let lifetime: TimeInterval = 7 * 86_400
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(lifetime)))
+        _ = await a.attempt()
+
+        // A long lifetime is a plausible distance: still not due a day later.
+        clock.advance(86_400)
+        let later = await a.attempt()
+        XCTAssertEqual(later, .notDue)
+
+        // The clock jumps back 60 days (it had been ahead): the stored time is now beyond max(1 day, lifetime).
+        clock.advance(-60 * 86_400)
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce2))
+        let corrected = await a.attempt()
+        XCTAssertEqual(corrected, .verdict(.passed))
+    }
+
+    func testMaximumBackoffIsNotMistakenForAClockJump() async throws {
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 402, json: errorJSON("plan_limit"))
+        _ = await a.attempt()
+        // A small clock correction backwards (NTP) leaves the 24 h backoff in place.
+        clock.advance(-120)
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .notDue)
+        XCTAssertEqual(MockURLProtocol.requests.count, 1)
     }
 
     func testAnotherUserIdMakesItDueAtOnce() async throws {

@@ -98,6 +98,21 @@ public enum AttestationTiming {
     public static let offBackoff: TimeInterval = 86_400
     /// How long a `passed` / `failed` verdict stands when the server sent no usable `expiresAt`.
     public static let defaultValidity: TimeInterval = 86_400
+    /// How long a challenge nonce lasts on the server; `challenge.expiresAt` minus this is when it was issued.
+    public static let nonceLifetime: TimeInterval = 300
+    /// Renew at least this long before a verdict expires.
+    public static let minRenewLead: TimeInterval = 600
+    /// ...or this share of the verdict's lifetime, if longer.
+    public static let renewLeadFraction: Double = 0.1
+    /// Slack on the "stored time is implausibly far ahead" check, so a backoff scheduled at the maximum isn't caught
+    /// by a small clock correction.
+    public static let futureSlack: TimeInterval = 3600
+
+    /// How long before expiry to renew a verdict that lasts `lifetime`: `max(10 min, 10 % of the lifetime)`, but
+    /// never more than half the lifetime.
+    public static func renewLead(lifetime: TimeInterval) -> TimeInterval {
+        min(max(minRenewLead, lifetime * renewLeadFraction), lifetime / 2)
+    }
 
     /// The wait after `failures` consecutive failures (1-based): 1 h, 2 h, 4 h, 8 h, 16 h, then 24 h.
     public static func backoff(failures: Int) -> TimeInterval {
@@ -115,6 +130,8 @@ struct AttestationSchedule: Codable, Equatable {
     var failures: Int = 0
     /// The user the current `passed` / `failed` verdict was for; another user id makes it due at once.
     var verifiedUserId: String?
+    /// The last verdict's lifetime, from server times. Bounds how far ahead a stored time can plausibly be.
+    var lifetime: TimeInterval?
 }
 
 // MARK: - The attestor
@@ -220,6 +237,12 @@ final class DeviceAttestor {
             return true
         }
         guard let next = schedule.nextAttemptAt else { return true }
+        // Nothing the SDK schedules is further ahead than max(1 day, the last lifetime). A time beyond that was set
+        // while the clock ran ahead; once the clock is corrected, don't wait it out.
+        let plausible = max(AttestationTiming.maxBackoff, schedule.lifetime ?? 0) + AttestationTiming.futureSlack
+        if next.timeIntervalSince(now) > plausible {
+            return true
+        }
         return now >= next
     }
 
@@ -237,6 +260,9 @@ final class DeviceAttestor {
         let deviceId = self.deviceId()
 
         var nonce: String?
+        /// The challenge behind `nonce`: its server `expiresAt` and when the device received it.
+        var challengeExpiresAt: String?
+        var challengeReceivedAt = now()
         var rekeyed = false
         var renewedNonce = false
         while true {
@@ -246,8 +272,11 @@ final class DeviceAttestor {
                 if let n = nonce {
                     currentNonce = n
                 } else {
-                    currentNonce = try await api.fraudChallenge(AttestationChallengeBody(userId: userId, deviceId: deviceId)).nonce
+                    let challenge = try await api.fraudChallenge(AttestationChallengeBody(userId: userId, deviceId: deviceId))
+                    currentNonce = challenge.nonce
                     nonce = currentNonce
+                    challengeExpiresAt = challenge.expiresAt
+                    challengeReceivedAt = now()
                 }
                 let hash = SHA256Digest.hash(Data(currentNonce.utf8))
 
@@ -277,7 +306,8 @@ final class DeviceAttestor {
                 if !key.attested {
                     keyStore.saveKey(AttestationKey(keyId: key.keyId, attested: true))
                 }
-                return record(result, userId: userId)
+                return record(result, userId: userId, challengeExpiresAt: challengeExpiresAt,
+                              challengeReceivedAt: challengeReceivedAt)
             } catch let error as AppAttestError {
                 switch error {
                 case .invalidKey where !rekeyed:
@@ -332,16 +362,39 @@ final class DeviceAttestor {
 
     // MARK: Recording outcomes
 
-    private func record(_ result: AttestationResult, userId: String) -> Outcome {
+    /// A `passed` / `failed` verdict is renewed ahead of expiry, so tracking never has a gap without one. The lifetime
+    /// comes from server times only (`attest.expiresAt - challenge.expiresAt + 5 min`) and is counted from when the
+    /// device received the challenge, so a wrong device clock doesn't move it.
+    private func record(
+        _ result: AttestationResult,
+        userId: String,
+        challengeExpiresAt: String?,
+        challengeReceivedAt: Date
+    ) -> Outcome {
         switch result.verdict {
         case .passed, .failed:
             let at = now()
-            var next = result.expiresAt.flatMap(ISO8601.date(from:)) ?? at.addingTimeInterval(AttestationTiming.defaultValidity)
-            if next <= at {
-                // Already expired (clock skew): don't loop; try again after the first backoff step.
+            let verdictExpiry = result.expiresAt.flatMap(ISO8601.date(from:))
+            let lifetime: TimeInterval
+            if let expiry = verdictExpiry, let issued = challengeExpiresAt.flatMap(ISO8601.date(from:)) {
+                lifetime = expiry.timeIntervalSince(issued) + AttestationTiming.nonceLifetime
+            } else if let expiry = verdictExpiry {
+                // No server issue time: fall back to the device clock.
+                lifetime = expiry.timeIntervalSince(challengeReceivedAt)
+            } else {
+                lifetime = AttestationTiming.defaultValidity
+            }
+            var next = challengeReceivedAt.addingTimeInterval(lifetime - AttestationTiming.renewLead(lifetime: lifetime))
+            if lifetime <= 0 || next <= at {
+                // Already expired (bad server times): don't loop; try again after the first backoff step.
                 next = at.addingTimeInterval(AttestationTiming.firstBackoff)
             }
-            update(AttestationSchedule(nextAttemptAt: next, failures: 0, verifiedUserId: userId))
+            update(AttestationSchedule(
+                nextAttemptAt: next,
+                failures: 0,
+                verifiedUserId: userId,
+                lifetime: lifetime > 0 ? lifetime : nil
+            ))
             logger.log(.info, "Device attestation: \(result.verdict).")
             return .verdict(result.verdict)
         case .unknown, .other:

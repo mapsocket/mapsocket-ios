@@ -180,8 +180,10 @@ What the SDK does:
 - Generates one App Attest key per install and keeps its key id in the Keychain (this device only, not synced).
 - Attests the key once (`POST /v1/fraud/attest` with an attestation), then sends assertions. Each attempt starts with
   a one-time challenge (`POST /v1/fraud/challenge`); `clientDataHash` is the SHA-256 of the nonce.
-- Runs at start-up (`initialize`, or `setUserId` if no user id was set yet) and again on the next track call after the
-  verdict's `expiresAt`. After an `unknown` verdict or an error it waits 1 h, doubling up to 24 h. If the project
+- Runs at start-up (`initialize`, or `setUserId` if no user id was set yet) and again on the first track call once a
+  verdict is close to expiring: `max(10 min, 10 % of its lifetime)` before `expiresAt`, so there is no gap without a
+  verdict. The lifetime comes from server times, so a wrong device clock doesn't shift it, and a stored retry time
+  implausibly far ahead (left by a clock that was set ahead) is ignored. After an `unknown` verdict or an error it waits 1 h, doubling up to 24 h. If the project
   isn't set up (`409 attestation_off` / `attestation_not_configured`) or the plan doesn't include it
   (`402 plan_limit`), it waits 24 h; the SDK logs a warning for the 409s.
 - If Apple reports the key invalid (`DCError.invalidKey`, e.g. after a restore) or MapSocket doesn't know it
