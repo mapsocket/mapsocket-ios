@@ -426,6 +426,7 @@ final class CoreLocationProvider: NSObject, LocationProvider, CLLocationManagerD
     }
 
     /// `mocked` comes from `sourceInformation.isSimulatedBySoftware` on iOS 15+; unknown (nil) on iOS 14.
+    /// `speed` / `course` are nil when CoreLocation reports them (or their accuracy) as negative, i.e. unknown.
     static func fix(from location: CLLocation) -> LocationFix {
         var simulated: Bool?
         if #available(iOS 15.0, *) {
@@ -436,8 +437,9 @@ final class CoreLocationProvider: NSObject, LocationProvider, CLLocationManagerD
             longitude: location.coordinate.longitude,
             accuracy: location.horizontalAccuracy,
             timestamp: location.timestamp,
-            speed: location.speed >= 0 ? location.speed : nil,
-            isSimulated: simulated
+            speed: FixSignals.speed(location.speed, accuracy: location.speedAccuracy),
+            isSimulated: simulated,
+            course: FixSignals.course(location.course, accuracy: location.courseAccuracy)
         )
     }
 }

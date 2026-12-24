@@ -212,9 +212,18 @@ func fix(
     accuracy: Double = 12,
     at date: Date,
     speed: Double? = nil,
-    simulated: Bool? = nil
+    simulated: Bool? = nil,
+    course: Double? = nil
 ) -> LocationFix {
-    LocationFix(latitude: lat, longitude: lng, accuracy: accuracy, timestamp: date, speed: speed, isSimulated: simulated)
+    LocationFix(
+        latitude: lat,
+        longitude: lng,
+        accuracy: accuracy,
+        timestamp: date,
+        speed: speed,
+        isSimulated: simulated,
+        course: course
+    )
 }
 
 /// The OpenAPI example response for POST /v1/track, plus an event type the SDK doesn't know yet.

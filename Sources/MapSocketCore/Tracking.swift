@@ -12,6 +12,8 @@ public struct LocationFix: Codable, Equatable, Sendable {
     public var speed: Double?
     /// iOS 15+: `CLLocation.sourceInformation.isSimulatedBySoftware`. Nil when the OS can't tell (iOS 14).
     public var isSimulated: Bool?
+    /// Direction of travel in degrees from true north (0–360); nil when unknown.
+    public var course: Double?
 
     public init(
         latitude: Double,
@@ -19,7 +21,8 @@ public struct LocationFix: Codable, Equatable, Sendable {
         accuracy: Double,
         timestamp: Date,
         speed: Double? = nil,
-        isSimulated: Bool? = nil
+        isSimulated: Bool? = nil,
+        course: Double? = nil
     ) {
         self.latitude = latitude
         self.longitude = longitude
@@ -27,6 +30,26 @@ public struct LocationFix: Codable, Equatable, Sendable {
         self.timestamp = timestamp
         self.speed = speed
         self.isSimulated = isSimulated
+        self.course = course
+    }
+}
+
+/// Maps CoreLocation's raw speed and course to optional values: CoreLocation reports "unknown" as a negative number
+/// (or a negative accuracy), and those are left out of the track call rather than sent.
+public enum FixSignals {
+    /// Meters per second, or nil when `speed` or `speedAccuracy` is negative (invalid) or not a finite number.
+    public static func speed(_ speed: Double, accuracy: Double? = nil) -> Double? {
+        guard speed.isFinite, speed >= 0 else { return nil }
+        if let accuracy = accuracy, !(accuracy >= 0) { return nil }
+        return speed
+    }
+
+    /// Degrees from true north (0–360), or nil when `course` or `courseAccuracy` is negative (invalid), out of range
+    /// or not a finite number.
+    public static func course(_ course: Double, accuracy: Double? = nil) -> Double? {
+        guard course.isFinite, course >= 0, course <= 360 else { return nil }
+        if let accuracy = accuracy, !(accuracy >= 0) { return nil }
+        return course
     }
 }
 
@@ -212,6 +235,7 @@ public struct TrackingDecider {
         var fix = last
         fix.timestamp = now
         fix.speed = nil
+        fix.course = nil
         return fix
     }
 
@@ -235,15 +259,29 @@ public struct DeviceInfo: Equatable, Sendable {
     public var deviceOS: String
     public var deviceMake: String
     public var deviceModel: String
+    /// Running in the iOS Simulator. Nil when not checked (non-iOS platforms).
+    public var emulator: Bool?
+    /// Best-effort jailbreak check (see `JailbreakCheck`). Nil when not checked (Simulator, Mac, non-iOS platforms).
+    public var rooted: Bool?
 
-    public init(deviceType: String, deviceOS: String, deviceMake: String, deviceModel: String) {
+    public init(
+        deviceType: String,
+        deviceOS: String,
+        deviceMake: String,
+        deviceModel: String,
+        emulator: Bool? = nil,
+        rooted: Bool? = nil
+    ) {
         self.deviceType = deviceType
         self.deviceOS = deviceOS
         self.deviceMake = deviceMake
         self.deviceModel = deviceModel
+        self.emulator = emulator
+        self.rooted = rooted
     }
 
-    /// This device: OS version from `ProcessInfo`, model identifier (e.g. `iPhone15,2`) from `uname`.
+    /// This device: OS version from `ProcessInfo`, model identifier (e.g. `iPhone15,2`) from `uname`, plus the
+    /// Simulator and jailbreak signals.
     public static var current: DeviceInfo {
         let v = ProcessInfo.processInfo.operatingSystemVersion
         let os = "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
@@ -252,7 +290,14 @@ public struct DeviceInfo: Equatable, Sendable {
         #else
         let type = "Other"
         #endif
-        return DeviceInfo(deviceType: type, deviceOS: os, deviceMake: "Apple", deviceModel: modelIdentifier())
+        return DeviceInfo(
+            deviceType: type,
+            deviceOS: os,
+            deviceMake: "Apple",
+            deviceModel: modelIdentifier(),
+            emulator: DeviceSignals.isSimulator,
+            rooted: DeviceSignals.isJailbroken()
+        )
     }
 
     static func modelIdentifier() -> String {
@@ -297,10 +342,19 @@ public struct TrackRequest: Codable, Equatable, Sendable {
     public var deviceMake: String?
     public var deviceModel: String?
     public var mocked: Bool?
+    /// Meters per second from the fix; omitted when unknown.
+    public var speed: Double?
+    /// Degrees (0–360) from the fix; omitted when unknown.
+    public var course: Double?
+    /// Running in the iOS Simulator.
+    public var emulator: Bool?
+    /// Best-effort jailbreak check. A weak signal for the server's fraud score; nothing changes on the device.
+    public var rooted: Bool?
     /// ISO-8601, when the fix was recorded. Replayed queue entries keep their original value.
     public var recordedAt: String?
 
     /// Builds the body for one fix. `mocked` comes from the OS (`isSimulated`); omitted when the OS can't tell.
+    /// `speed` / `course` are omitted when unknown; `emulator` / `rooted` when they weren't checked.
     public static func make(
         fix: LocationFix,
         userId: String,
@@ -326,6 +380,10 @@ public struct TrackRequest: Codable, Equatable, Sendable {
             deviceMake: String(device.deviceMake.prefix(64)),
             deviceModel: String(device.deviceModel.prefix(64)),
             mocked: fix.isSimulated,
+            speed: fix.speed.flatMap { FixSignals.speed($0) },
+            course: fix.course.flatMap { FixSignals.course($0) },
+            emulator: device.emulator,
+            rooted: device.rooted,
             recordedAt: ISO8601.string(from: fix.timestamp)
         )
     }
