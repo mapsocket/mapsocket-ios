@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- Track calls send `timeZone`, the device's IANA time zone (`TimeZone.autoupdatingCurrent.identifier`), for
+  MapSocket's time-zone mismatch check. If the API rejects the name (`400 invalid_input`), the call isn't retried and
+  the field is left out while the device stays in that zone.
+- Device attestation with Apple's App Attest, opt-in with `MapSocketOptions(attestation: true)` (default off; nothing
+  changes for existing apps). One key per install, its key id in the Keychain (this device only); attested once, then
+  assertions, against `POST /v1/fraud/challenge` and `POST /v1/fraud/attest`. Runs in the background at start-up and
+  when the verdict expires, with backoff (1 h doubling to 24 h; 24 h when the project isn't set up or the plan
+  doesn't include it), re-keys once on `DCError.invalidKey` or `409 attestation_key_unknown`, never delays tracking,
+  and skips silently in the Simulator, on a Mac and on unsupported devices. Needs the App Attest capability and the
+  Team ID and bundle ID in the MapSocket dashboard (see the README).
+- Track responses decode `user.fraud.device` (`platform`, `verdict`, `attestedAt`, `expiresAt`) as
+  `TrackedUser.fraud`.
+- New public API: `MapSocketOptions.attestation`, `MapSocketClient.attestIfDue()`, `AppAttestProvider`,
+  `AppAttestError`, `AppleAppAttestProvider`, `AttestationKey`, `AttestationKeyStore`, `KeychainAttestationKeyStore`,
+  `InMemoryAttestationKeyStore`, `AttestationTiming`, `UserFraud`, `DeviceIntegrity`, `AttestationVerdict`,
+  `TrackRequest.timeZone`, and new error codes (`invalid_input`, `attestation_off`, `attestation_not_configured`,
+  `invalid_nonce`, `invalid_attestation`, `attestation_key_unknown`).
+- **Tested with fakes only.** The App Attest flow is covered by unit tests with a fake App Attest provider and a
+  mocked HTTP layer; the `DCAppAttestService` code compiles for iOS devices but has not yet run on a real device
+  against the live API. A real-device check (development and production App Attest environments) is needed before
+  relying on it.
+
 ## 0.1.2 — 2026-12-24
 
 - Track calls now send `speed` (m/s) and `course` (degrees) from the fix, left out when CoreLocation reports them as

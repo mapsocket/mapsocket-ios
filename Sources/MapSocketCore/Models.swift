@@ -222,6 +222,63 @@ public struct TrackedUser: Codable, Equatable, Sendable {
     public let metadata: [String: JSONValue]?
     public let lastSeenAt: String?
     public let updatedAt: String?
+    /// Fraud check state for this user; nil when the API didn't send it.
+    public let fraud: UserFraud?
+}
+
+/// `user.fraud` in a track response.
+public struct UserFraud: Codable, Equatable, Sendable {
+    /// The latest device attestation (App Attest on iOS); nil when the device hasn't been attested.
+    public let device: DeviceIntegrity?
+}
+
+/// `user.fraud.device`: the server's verdict on the device's last attestation.
+public struct DeviceIntegrity: Codable, Equatable, Sendable {
+    /// `ios` or `android`.
+    public let platform: String?
+    public let verdict: AttestationVerdict
+    /// ISO-8601.
+    public let attestedAt: String?
+    /// ISO-8601; nil for `unknown`.
+    public let expiresAt: String?
+}
+
+/// A device attestation verdict. Unknown values decode as `.other(rawValue)` instead of failing.
+public enum AttestationVerdict: Equatable, Hashable, Codable, CustomStringConvertible, Sendable {
+    case passed
+    case failed
+    case unknown
+    case other(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "passed": self = .passed
+        case "failed": self = .failed
+        case "unknown": self = .unknown
+        default: self = .other(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .passed: return "passed"
+        case .failed: return "failed"
+        case .unknown: return "unknown"
+        case .other(let raw): return raw
+        }
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 /// `POST /v1/track` response: the user after this location and what changed.

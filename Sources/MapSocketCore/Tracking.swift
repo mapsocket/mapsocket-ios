@@ -351,11 +351,14 @@ public struct TrackRequest: Codable, Equatable, Sendable {
     public var emulator: Bool?
     /// Best-effort jailbreak check. A weak signal for the server's fraud score; nothing changes on the device.
     public var rooted: Bool?
+    /// The device's IANA time zone (e.g. `Europe/Lisbon`), compared with the location by the server's fraud checks.
+    public var timeZone: String?
     /// ISO-8601, when the fix was recorded. Replayed queue entries keep their original value.
     public var recordedAt: String?
 
     /// Builds the body for one fix. `mocked` comes from the OS (`isSimulated`); omitted when the OS can't tell.
-    /// `speed` / `course` are omitted when unknown; `emulator` / `rooted` when they weren't checked.
+    /// `speed` / `course` are omitted when unknown; `emulator` / `rooted` when they weren't checked; `timeZone` when nil
+    /// or empty.
     public static func make(
         fix: LocationFix,
         userId: String,
@@ -364,7 +367,8 @@ public struct TrackRequest: Codable, Equatable, Sendable {
         deviceId: String?,
         description: String?,
         metadata: [String: JSONValue]?,
-        device: DeviceInfo
+        device: DeviceInfo,
+        timeZone: String? = nil
     ) -> TrackRequest {
         TrackRequest(
             userId: userId,
@@ -385,6 +389,7 @@ public struct TrackRequest: Codable, Equatable, Sendable {
             course: fix.course.flatMap { FixSignals.course($0) },
             emulator: device.emulator,
             rooted: device.rooted,
+            timeZone: (timeZone?.isEmpty ?? true) ? nil : timeZone,
             recordedAt: ISO8601.string(from: fix.timestamp)
         )
     }
@@ -396,5 +401,16 @@ enum ISO8601 {
         f.timeZone = TimeZone(identifier: "UTC")
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f.string(from: date)
+    }
+
+    /// Parses an ISO-8601 timestamp with or without fractional seconds.
+    static func date(from string: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: string) {
+            return d
+        }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: string)
     }
 }

@@ -1,0 +1,665 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import XCTest
+@testable import MapSocketCore
+
+/// A fake App Attest: hands out key ids in order, records every call, and throws queued errors.
+final class FakeAppAttest: AppAttestProvider {
+    private let lock = NSLock()
+    private var _calls: [String] = []
+    private var _hashes: [Data] = []
+    private var keyIds: [String]
+    var supported = true
+    var generateErrors: [AppAttestError] = []
+    var attestErrors: [AppAttestError] = []
+    var assertionErrors: [AppAttestError] = []
+    /// When set, `attestKey` and `generateAssertion` wait for it to open.
+    var gate: Gate?
+
+    init(keyIds: [String] = ["k1", "k2", "k3"]) {
+        self.keyIds = keyIds
+    }
+
+    var calls: [String] { lock.withCriticalSection { _calls } }
+    var hashes: [Data] { lock.withCriticalSection { _hashes } }
+
+    var isSupported: Bool { supported }
+
+    func generateKey() async throws -> String {
+        try lock.withCriticalSection {
+            _calls.append("generateKey")
+            if !generateErrors.isEmpty { throw generateErrors.removeFirst() }
+            return keyIds.removeFirst()
+        }
+    }
+
+    func attestKey(_ keyId: String, clientDataHash: Data) async throws -> Data {
+        await gate?.wait()
+        return try lock.withCriticalSection {
+            _calls.append("attestKey:\(keyId)")
+            _hashes.append(clientDataHash)
+            if !attestErrors.isEmpty { throw attestErrors.removeFirst() }
+            return Data("attestation-\(keyId)".utf8)
+        }
+    }
+
+    func generateAssertion(_ keyId: String, clientDataHash: Data) async throws -> Data {
+        await gate?.wait()
+        return try lock.withCriticalSection {
+            _calls.append("generateAssertion:\(keyId)")
+            _hashes.append(clientDataHash)
+            if !assertionErrors.isEmpty { throw assertionErrors.removeFirst() }
+            return Data("assertion-\(keyId)".utf8)
+        }
+    }
+}
+
+/// Suspends callers until `open()`.
+final class Gate {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let resumeNow: Bool = lock.withCriticalSection {
+                if isOpen { return true }
+                waiters.append(c)
+                return false
+            }
+            if resumeNow { c.resume() }
+        }
+    }
+
+    func open() {
+        let toResume: [CheckedContinuation<Void, Never>] = lock.withCriticalSection {
+            isOpen = true
+            defer { waiters = [] }
+            return waiters
+        }
+        toResume.forEach { $0.resume() }
+    }
+}
+
+private let challengePath = "/v1/fraud/challenge"
+private let attestPath = "/v1/fraud/attest"
+private let nonce1 = "Q2hhbGxlbmdlTm9uY2VPbmUtMTIzNDU2Nzg5MGFiY2Rl"
+private let nonce2 = "Q2hhbGxlbmdlTm9uY2VUd28tMTIzNDU2Nzg5MGFiY2Rl"
+
+private func challengeJSON(_ nonce: String) -> String {
+    #"{"nonce":"\#(nonce)","expiresAt":"2027-01-15T08:05:00Z"}"#
+}
+
+private func verdictJSON(_ verdict: String, expiresAt: Date?) -> String {
+    let e = expiresAt.map { "\"\(ISO8601.string(from: $0))\"" } ?? "null"
+    return #"{"verdict":"\#(verdict)","expiresAt":\#(e)}"#
+}
+
+private func errorJSON(_ code: String) -> String {
+    #"{"error":{"code":"\#(code)","message":"\#(code)"}}"#
+}
+
+final class AttestationTests: XCTestCase {
+    var clock: TestClock!
+    var store: InMemoryStore!
+    var keys: InMemoryAttestationKeyStore!
+    var fake: FakeAppAttest!
+
+    override func setUp() {
+        super.setUp()
+        resetState()
+    }
+
+    func resetState() {
+        MockURLProtocol.reset()
+        clock = TestClock()
+        store = InMemoryStore()
+        store.set("u1", forKey: StoreKey.userId)
+        keys = InMemoryAttestationKeyStore()
+        fake = FakeAppAttest()
+    }
+
+    /// A client with attestation on. The user id is already in the store, so nothing kicks off on its own: tests call
+    /// `attempt()` and see each step.
+    func client(provider: FakeLocationProvider = FakeLocationProvider()) throws -> MapSocketClient {
+        try makeClient(provider: provider, store: store, clock: clock, attestation: true, appAttest: fake, keyStore: keys)
+    }
+
+    func attestor() throws -> DeviceAttestor {
+        try XCTUnwrap(try client().attestor)
+    }
+
+    func scheduledDelay(_ a: DeviceAttestor) -> TimeInterval? {
+        a.currentSchedule.nextAttemptAt.map { $0.timeIntervalSince(clock.now) }
+    }
+
+    // MARK: Order
+
+    func testGeneratesKeyAttestsOnceThenSendsAssertions() async throws {
+        let c = try client()
+        let a = try XCTUnwrap(c.attestor)
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce2))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(7 * 86_400)))
+
+        let first = await a.attempt()
+        XCTAssertEqual(first, .verdict(.passed))
+        XCTAssertEqual(fake.calls, ["generateKey", "attestKey:k1"])
+        XCTAssertEqual(keys.loadKey(), AttestationKey(keyId: "k1", attested: true))
+
+        let challenge = try XCTUnwrap(MockURLProtocol.requests(path: challengePath).first?.json)
+        XCTAssertEqual(challenge["platform"] as? String, "ios")
+        XCTAssertEqual(challenge["userId"] as? String, "u1")
+        XCTAssertEqual(challenge["deviceId"] as? String, c.deviceId)
+        XCTAssertEqual(challenge.count, 3)
+
+        let attest = try XCTUnwrap(MockURLProtocol.requests(path: attestPath).first?.json)
+        XCTAssertEqual(attest["platform"] as? String, "ios")
+        XCTAssertEqual(attest["userId"] as? String, "u1")
+        XCTAssertEqual(attest["deviceId"] as? String, c.deviceId)
+        XCTAssertEqual(attest["nonce"] as? String, nonce1)
+        XCTAssertEqual(attest["keyId"] as? String, "k1")
+        XCTAssertEqual(attest["attestation"] as? String, Data("attestation-k1".utf8).base64EncodedString())
+        XCTAssertNil(attest["assertion"])
+        XCTAssertEqual(fake.hashes.first, SHA256Digest.hash(Data(nonce1.utf8)))
+        XCTAssertEqual(scheduledDelay(a), 7 * 86_400)
+
+        // Not due again until the verdict expires.
+        let early = await a.attempt()
+        XCTAssertEqual(early, .notDue)
+        XCTAssertEqual(MockURLProtocol.requests.count, 2)
+
+        clock.advance(7 * 86_400)
+        let second = await a.attempt()
+        XCTAssertEqual(second, .verdict(.passed))
+        XCTAssertEqual(fake.calls, ["generateKey", "attestKey:k1", "generateAssertion:k1"])
+        let assertion = try XCTUnwrap(MockURLProtocol.requests(path: attestPath).last?.json)
+        XCTAssertEqual(assertion["nonce"] as? String, nonce2)
+        XCTAssertEqual(assertion["keyId"] as? String, "k1")
+        XCTAssertEqual(assertion["assertion"] as? String, Data("assertion-k1".utf8).base64EncodedString())
+        XCTAssertNil(assertion["attestation"])
+        XCTAssertEqual(fake.hashes.last, SHA256Digest.hash(Data(nonce2.utf8)))
+    }
+
+    func testFailedVerdictAlsoWaitsForExpiry() async throws {
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("failed", expiresAt: clock.now.addingTimeInterval(3 * 86_400)))
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .verdict(.failed))
+        XCTAssertEqual(scheduledDelay(a), 3 * 86_400)
+        XCTAssertEqual(a.currentSchedule.failures, 0)
+    }
+
+    func testVerdictWithoutUsableExpiryLastsADay() async throws {
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: #"{"verdict":"passed","expiresAt":null}"#)
+        _ = await a.attempt()
+        XCTAssertEqual(scheduledDelay(a), AttestationTiming.defaultValidity)
+    }
+
+    func testAnotherUserIdMakesItDueAtOnce() async throws {
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        _ = await a.attempt()
+        let same = await a.attempt()
+        XCTAssertEqual(same, .notDue)
+        store.set("u2", forKey: StoreKey.userId)
+        let other = await a.attempt()
+        XCTAssertEqual(other, .verdict(.passed))
+        XCTAssertEqual(MockURLProtocol.requests(path: challengePath).last?.json?["userId"] as? String, "u2")
+        XCTAssertEqual(fake.calls, ["generateKey", "attestKey:k1", "generateAssertion:k1"], "one key per install")
+    }
+
+    func testNeedsAUserId() async throws {
+        store.set(nil as String?, forKey: StoreKey.userId)
+        let a = try attestor()
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .noUser)
+        XCTAssertTrue(MockURLProtocol.requests.isEmpty)
+    }
+
+    // MARK: Backoff
+
+    func testUnknownVerdictBacksOffFromOneHourToADay() async throws {
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("unknown", expiresAt: nil))
+        var delays: [TimeInterval] = []
+        for _ in 0..<7 {
+            let outcome = await a.attempt()
+            XCTAssertEqual(outcome, .verdict(.unknown))
+            let d = try XCTUnwrap(scheduledDelay(a))
+            delays.append(d)
+            clock.advance(d - 1)
+            let early = await a.attempt()
+            XCTAssertEqual(early, .notDue)
+            clock.advance(1)
+        }
+        XCTAssertEqual(delays.map { $0 / 3600 }, [1, 2, 4, 8, 16, 24, 24])
+
+        // A verdict resets the ladder.
+        MockURLProtocol.reset()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce2))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        _ = await a.attempt()
+        XCTAssertEqual(a.currentSchedule.failures, 0)
+    }
+
+    func testChallengeErrorsBackOff() async throws {
+        let cases: [(status: Int, code: String, headers: [String: String], delay: TimeInterval)] = [
+            (429, "rate_limited", [:], 3600),
+            (429, "rate_limited", ["Retry-After": "7200"], 7200),
+            (503, "server_error", [:], 3600),
+            (401, "invalid_key", [:], 3600),
+            (402, "plan_limit", [:], 86_400),
+            (409, "attestation_off", [:], 86_400),
+            (409, "attestation_not_configured", [:], 86_400),
+        ]
+        for c in cases {
+            resetState()
+            let a = try attestor()
+            MockURLProtocol.respond(path: challengePath, c.status, json: errorJSON(c.code), headers: c.headers)
+            let outcome = await a.attempt()
+            XCTAssertEqual(outcome, .backedOff(c.code, c.delay), "\(c.status) \(c.code)")
+            XCTAssertEqual(scheduledDelay(a), c.delay, c.code)
+            XCTAssertEqual(MockURLProtocol.requests.count, 1, "no automatic retries: \(c.code)")
+            XCTAssertTrue(fake.calls.isEmpty, "no key work before a nonce: \(c.code)")
+        }
+    }
+
+    func testNetworkErrorBacksOff() async throws {
+        let a = try attestor()
+        MockURLProtocol.fail(.notConnectedToInternet)
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .backedOff("network_error", 3600))
+        XCTAssertEqual(MockURLProtocol.requests.count, 1)
+    }
+
+    func testProjectNotSetUpWaitsTwentyFourHoursAndSurvivesARestart() async throws {
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 409, json: errorJSON("attestation_not_configured"))
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .backedOff("attestation_not_configured", 86_400))
+
+        // A new launch reads the schedule back and doesn't ask again sooner.
+        let restarted = try attestor()
+        clock.advance(86_400 - 60)
+        let early = await restarted.attempt()
+        XCTAssertEqual(early, .notDue)
+        store.set("u2", forKey: StoreKey.userId)
+        let otherUser = await restarted.attempt()
+        XCTAssertEqual(otherUser, .notDue, "a new user id doesn't skip the off backoff")
+        XCTAssertEqual(MockURLProtocol.requests.count, 1)
+
+        clock.advance(60)
+        _ = await restarted.attempt()
+        XCTAssertEqual(MockURLProtocol.requests.count, 2)
+    }
+
+    func testAttestErrorsBackOff() async throws {
+        let cases: [(status: Int, code: String, delay: TimeInterval, keepsKey: Bool)] = [
+            (400, "invalid_attestation", 3600, false),
+            (409, "attestation_off", 86_400, true),
+            (402, "plan_limit", 86_400, true),
+            (429, "rate_limited", 3600, true),
+            (500, "server_error", 3600, true),
+        ]
+        for c in cases {
+            resetState()
+            let a = try attestor()
+            MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+            MockURLProtocol.respond(path: attestPath, c.status, json: errorJSON(c.code))
+            let outcome = await a.attempt()
+            XCTAssertEqual(outcome, .backedOff(c.code, c.delay), c.code)
+            XCTAssertEqual(MockURLProtocol.requests(path: attestPath).count, 1, c.code)
+            if c.keepsKey {
+                XCTAssertEqual(keys.loadKey(), AttestationKey(keyId: "k1", attested: false), c.code)
+            } else {
+                XCTAssertNil(keys.loadKey(), "\(c.code): the next attempt starts from a new key")
+            }
+        }
+    }
+
+    func testInvalidNonceGetsANewChallengeOnce() async throws {
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce2))
+        MockURLProtocol.respond(path: attestPath, 400, json: errorJSON("invalid_nonce"))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .verdict(.passed))
+        XCTAssertEqual(MockURLProtocol.requests(path: challengePath).count, 2)
+        XCTAssertEqual(MockURLProtocol.requests(path: attestPath).last?.json?["nonce"] as? String, nonce2)
+    }
+
+    func testInvalidNonceTwiceBacksOff() async throws {
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 400, json: errorJSON("invalid_nonce"))
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .backedOff("invalid_nonce", 3600))
+        XCTAssertEqual(MockURLProtocol.requests(path: challengePath).count, 2)
+        XCTAssertEqual(MockURLProtocol.requests(path: attestPath).count, 2)
+    }
+
+    func testAppleFailureBacksOff() async throws {
+        let a = try attestor()
+        fake.attestErrors = [.failed("serverUnavailable")]
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .backedOff("app_attest_failed", 3600))
+        XCTAssertTrue(MockURLProtocol.requests(path: attestPath).isEmpty)
+        XCTAssertEqual(keys.loadKey(), AttestationKey(keyId: "k1", attested: false), "kept for the next attempt")
+    }
+
+    // MARK: Re-keying
+
+    func testServerUnknownKeyReKeysAndAttests() async throws {
+        keys.saveKey(AttestationKey(keyId: "k0", attested: true))
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce2))
+        MockURLProtocol.respond(path: attestPath, 409, json: errorJSON("attestation_key_unknown"))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .verdict(.passed))
+        XCTAssertEqual(fake.calls, ["generateAssertion:k0", "generateKey", "attestKey:k1"])
+        XCTAssertEqual(MockURLProtocol.requests(path: challengePath).count, 2, "the first nonce was spent")
+        let last = try XCTUnwrap(MockURLProtocol.requests(path: attestPath).last?.json)
+        XCTAssertEqual(last["keyId"] as? String, "k1")
+        XCTAssertNotNil(last["attestation"])
+        XCTAssertEqual(keys.loadKey(), AttestationKey(keyId: "k1", attested: true))
+    }
+
+    func testServerUnknownKeyReKeysOnlyOnce() async throws {
+        keys.saveKey(AttestationKey(keyId: "k0", attested: true))
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 409, json: errorJSON("attestation_key_unknown"))
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .backedOff("attestation_key_unknown", 3600))
+        XCTAssertEqual(fake.calls, ["generateAssertion:k0", "generateKey", "attestKey:k1"])
+        XCTAssertNil(keys.loadKey(), "discarded again; the next attempt starts fresh")
+    }
+
+    func testAppleInvalidKeyReKeysWithTheSameNonce() async throws {
+        keys.saveKey(AttestationKey(keyId: "k0", attested: true))
+        fake.assertionErrors = [.invalidKey]
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .verdict(.passed))
+        XCTAssertEqual(fake.calls, ["generateAssertion:k0", "generateKey", "attestKey:k1"])
+        XCTAssertEqual(MockURLProtocol.requests(path: challengePath).count, 1, "the nonce was never sent, so it is reused")
+        XCTAssertEqual(MockURLProtocol.requests(path: attestPath).first?.json?["nonce"] as? String, nonce1)
+        XCTAssertEqual(keys.loadKey(), AttestationKey(keyId: "k1", attested: true))
+    }
+
+    func testAppleInvalidKeyReKeysOnlyOnce() async throws {
+        keys.saveKey(AttestationKey(keyId: "k0", attested: true))
+        fake.assertionErrors = [.invalidKey]
+        fake.attestErrors = [.invalidKey]
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .backedOff("app_attest_invalid_key", 3600))
+        XCTAssertEqual(fake.calls, ["generateAssertion:k0", "generateKey", "attestKey:k1"])
+        XCTAssertTrue(MockURLProtocol.requests(path: attestPath).isEmpty)
+        XCTAssertNil(keys.loadKey())
+    }
+
+    // MARK: Unsupported and off
+
+    func testUnsupportedDevicesSkipSilently() async throws {
+        fake.supported = false
+        let c = try client()
+        let a = try XCTUnwrap(c.attestor)
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .unsupported)
+        c.attestIfDue()
+        _ = await a.waitUntilIdle()
+        XCTAssertTrue(MockURLProtocol.requests.isEmpty)
+        XCTAssertTrue(fake.calls.isEmpty)
+    }
+
+    func testAppleUnsupportedErrorStopsForTheSession() async throws {
+        fake.generateErrors = [.unsupported]
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        let first = await a.attempt()
+        XCTAssertEqual(first, .unsupported)
+        let second = await a.attempt()
+        XCTAssertEqual(second, .unsupported)
+        XCTAssertEqual(MockURLProtocol.requests.count, 1)
+    }
+
+    func testOffByDefault() async throws {
+        let provider = FakeLocationProvider()
+        provider.nextFix = .success(fix(at: clock.now))
+        let c = try makeClient(provider: provider, store: store, clock: clock, appAttest: fake, keyStore: keys)
+        XCTAssertNil(c.attestor)
+        MockURLProtocol.respond(200, json: trackResponseJSON)
+        c.setUserId("u1")
+        c.attestIfDue()
+        _ = try await c.trackOnce()
+        XCTAssertEqual(MockURLProtocol.requests.map { $0.request.url?.path }, ["/v1/track"])
+        XCTAssertTrue(fake.calls.isEmpty)
+    }
+
+    func testNoProviderMeansNoAttestor() throws {
+        let c = try makeClient(store: store, clock: clock, attestation: true)
+        XCTAssertNil(c.attestor)
+    }
+
+    // MARK: Never blocks tracking
+
+    /// Waits until the background attempt has its nonce and key and sits in `attestKey` behind the gate.
+    func waitUntilParkedInAppAttest(file: StaticString = #filePath, line: UInt = #line) async throws {
+        for _ in 0..<400 {
+            if MockURLProtocol.requests(path: challengePath).count == 1, fake.calls == ["generateKey"] { return }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTFail("attestation never reached App Attest", file: file, line: line)
+    }
+
+    func testTrackingIsNeverBlockedByAttestation() async throws {
+        let gate = Gate()
+        fake.gate = gate
+        let provider = FakeLocationProvider()
+        provider.nextFix = .success(fix(at: clock.now))
+        let c = try client(provider: provider)
+        let a = try XCTUnwrap(c.attestor)
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        MockURLProtocol.respond(path: "/v1/track", 200, json: trackResponseJSON)
+
+        c.attestIfDue()
+        try await waitUntilParkedInAppAttest()
+        // Attestation is now stuck inside App Attest; tracking goes out regardless.
+        let result = try await c.trackOnce()
+        XCTAssertEqual(result.user?.userId, "courier-118")
+        let result2 = try await c.trackOnce()
+        XCTAssertEqual(result2.events.count, 2)
+        XCTAssertEqual(MockURLProtocol.requests(path: "/v1/track").count, 2)
+        XCTAssertTrue(MockURLProtocol.requests(path: attestPath).isEmpty)
+        XCTAssertEqual(MockURLProtocol.requests(path: challengePath).count, 1, "track calls don't start a second attempt")
+
+        gate.open()
+        let outcome = await a.waitUntilIdle()
+        XCTAssertEqual(outcome, .verdict(.passed))
+        XCTAssertEqual(MockURLProtocol.requests(path: attestPath).count, 1)
+    }
+
+    func testBackgroundTrackingKicksAttestationWithoutWaiting() async throws {
+        let gate = Gate()
+        fake.gate = gate
+        let provider = FakeLocationProvider()
+        let c = try client(provider: provider)
+        let a = try XCTUnwrap(c.attestor)
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        MockURLProtocol.respond(path: "/v1/track", 200, json: trackResponseJSON)
+
+        let stream = c.broadcaster.stream()
+        var iterator = stream.makeAsyncIterator()
+        try c.startTracking(options: .continuous)
+        c.attestIfDue()
+        try await waitUntilParkedInAppAttest()
+        provider.onFix?(fix(at: clock.now))
+        let next = await iterator.next()
+        guard case .location(let update)? = next else {
+            return XCTFail("expected a location update, got \(String(describing: next))")
+        }
+        XCTAssertEqual(update.status, .sent)
+        c.stopTracking()
+        XCTAssertEqual(MockURLProtocol.requests(path: "/v1/track").count, 1)
+        XCTAssertTrue(MockURLProtocol.requests(path: attestPath).isEmpty, "attestation still waiting")
+
+        gate.open()
+        let outcome = await a.waitUntilIdle()
+        XCTAssertEqual(outcome, .verdict(.passed))
+    }
+
+    // MARK: clientDataHash
+
+    func testSHA256() {
+        func hex(_ d: Data) -> String { d.map { String(format: "%02x", $0) }.joined() }
+        XCTAssertEqual(hex(SHA256Digest.portable(Data())), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        XCTAssertEqual(hex(SHA256Digest.portable(Data("abc".utf8))), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        XCTAssertEqual(
+            hex(SHA256Digest.portable(Data("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".utf8))),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        )
+        for length in [1, 43, 55, 56, 63, 64, 65, 119, 128, 1000] {
+            let data = Data((0..<length).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
+            XCTAssertEqual(SHA256Digest.portable(data), SHA256Digest.hash(data), "length \(length)")
+        }
+        XCTAssertEqual(SHA256Digest.hash(Data(nonce1.utf8)).count, 32)
+    }
+}
+
+final class TimeZoneTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        MockURLProtocol.reset()
+    }
+
+    func trackClient(timeZone: @escaping () -> String?, provider: FakeLocationProvider, clock: TestClock) throws -> MapSocketClient {
+        let c = try makeClient(provider: provider, clock: clock, timeZone: timeZone)
+        c.setUserId("u1")
+        return c
+    }
+
+    func testTimeZoneIsInEveryTrackBody() async throws {
+        let clock = TestClock()
+        let provider = FakeLocationProvider()
+        provider.nextFix = .success(fix(at: clock.now))
+        let c = try trackClient(timeZone: { "Asia/Kolkata" }, provider: provider, clock: clock)
+        MockURLProtocol.respond(200, json: trackResponseJSON)
+        _ = try await c.trackOnce()
+        XCTAssertEqual(MockURLProtocol.requests.last?.json?["timeZone"] as? String, "Asia/Kolkata")
+
+        // Background tracking too.
+        let stream = c.broadcaster.stream()
+        var iterator = stream.makeAsyncIterator()
+        try c.startTracking(options: .continuous)
+        clock.advance(60)
+        provider.onFix?(fix(38.72, -9.15, at: clock.now))
+        let next = await iterator.next()
+        guard case .location(let update)? = next else {
+            return XCTFail("expected a location update, got \(String(describing: next))")
+        }
+        XCTAssertEqual(update.status, .sent)
+        c.stopTracking()
+        XCTAssertEqual(MockURLProtocol.requests.count, 2)
+        XCTAssertEqual(MockURLProtocol.requests.last?.json?["timeZone"] as? String, "Asia/Kolkata")
+    }
+
+    func testDefaultSourceIsTheDeviceZone() {
+        XCTAssertEqual(MapSocketClient.deviceTimeZone(), TimeZone.autoupdatingCurrent.identifier)
+        XCTAssertFalse((MapSocketClient.deviceTimeZone() ?? "").isEmpty)
+    }
+
+    func testLeftOutWhenUnknown() async throws {
+        let clock = TestClock()
+        let provider = FakeLocationProvider()
+        provider.nextFix = .success(fix(at: clock.now))
+        let c = try trackClient(timeZone: { nil }, provider: provider, clock: clock)
+        MockURLProtocol.respond(200, json: trackResponseJSON)
+        _ = try await c.trackOnce()
+        XCTAssertNil(MockURLProtocol.requests.last?.json?["timeZone"])
+        XCTAssertNil(TrackRequest.make(fix: fix(at: clock.now), userId: "u", stopped: false, foreground: true, deviceId: nil,
+                                       description: nil, metadata: nil, device: testDevice, timeZone: "").timeZone)
+    }
+
+    func testRejectedZoneIsDroppedNotRetried() async throws {
+        let clock = TestClock()
+        let provider = FakeLocationProvider()
+        provider.nextFix = .success(fix(at: clock.now))
+        var zone = "Mars/Olympus_Mons"
+        let c = try trackClient(timeZone: { zone }, provider: provider, clock: clock)
+        MockURLProtocol.respond(400, json: #"{"error":{"code":"invalid_input","message":"timeZone: unknown time zone"}}"#)
+        MockURLProtocol.respond(200, json: trackResponseJSON)
+
+        do {
+            _ = try await c.trackOnce()
+            XCTFail("expected an error")
+        } catch {
+            assertMapSocketError(error, status: 400, code: "invalid_input")
+        }
+        XCTAssertEqual(MockURLProtocol.requests.count, 1, "not retried")
+        XCTAssertEqual(c.queuedCount, 0, "not queued")
+
+        _ = try await c.trackOnce()
+        XCTAssertEqual(MockURLProtocol.requests.count, 2)
+        XCTAssertNil(MockURLProtocol.requests.last?.json?["timeZone"])
+
+        // The device moves to another zone: that one is sent.
+        zone = "Europe/Lisbon"
+        _ = try await c.trackOnce()
+        XCTAssertEqual(MockURLProtocol.requests.last?.json?["timeZone"] as? String, "Europe/Lisbon")
+    }
+
+    func testOldQueueEntriesWithoutTimeZoneStillDecode() throws {
+        let json = #"[{"id":"a","body":{"userId":"u1","latitude":1,"longitude":2,"recordedAt":"2026-12-24T10:00:00.000Z"}}]"#
+        let storage = InMemoryQueueStorage(data: Data(json.utf8))
+        let queue = TrackQueue(storage: storage)
+        XCTAssertEqual(queue.count, 1)
+        XCTAssertNil(queue.first?.body.timeZone)
+    }
+}
+
+final class FraudResponseTests: XCTestCase {
+    func testDecodesUserFraudDevice() throws {
+        let json = """
+        { "user": { "userId": "u1", "fraud": { "device": { "platform": "ios", "verdict": "passed",
+          "attestedAt": "2026-12-24T10:00:00Z", "expiresAt": "2026-12-31T10:00:00Z" } } }, "events": [] }
+        """
+        let result = try JSONDecoder().decode(TrackResult.self, from: Data(json.utf8))
+        let device = try XCTUnwrap(result.user?.fraud?.device)
+        XCTAssertEqual(device.platform, "ios")
+        XCTAssertEqual(device.verdict, .passed)
+        XCTAssertEqual(device.attestedAt, "2026-12-24T10:00:00Z")
+        XCTAssertEqual(device.expiresAt, "2026-12-31T10:00:00Z")
+    }
+
+    func testToleratesNullsAndNewVerdicts() throws {
+        let none = try JSONDecoder().decode(TrackResult.self, from: Data(#"{"user":{"userId":"u1","fraud":{"device":null}}}"#.utf8))
+        XCTAssertNotNil(none.user?.fraud)
+        XCTAssertNil(none.user?.fraud?.device)
+        let absent = try JSONDecoder().decode(TrackResult.self, from: Data(#"{"user":{"userId":"u1"}}"#.utf8))
+        XCTAssertNil(absent.user?.fraud)
+        let newer = try JSONDecoder().decode(
+            TrackResult.self,
+            from: Data(#"{"user":{"userId":"u1","fraud":{"device":{"platform":"ios","verdict":"revoked","attestedAt":null,"expiresAt":null}}}}"#.utf8)
+        )
+        XCTAssertEqual(newer.user?.fraud?.device?.verdict, .other("revoked"))
+        XCTAssertEqual(AttestationVerdict(rawValue: "unknown"), .unknown)
+    }
+}

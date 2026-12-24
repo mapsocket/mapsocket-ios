@@ -37,13 +37,31 @@ final class MockURLProtocol: URLProtocol {
 
     private static let lock = NSLock()
     private static var stubs: [Stub] = []
+    private static var pathStubs: [String: [Stub]] = [:]
     private static var recorded: [Recorded] = []
 
     static func reset() {
         lock.lock()
         stubs = []
+        pathStubs = [:]
         recorded = []
         lock.unlock()
+    }
+
+    /// Stubs for one path (e.g. `/v1/fraud/challenge`), served in order (the last one repeats). Checked before the
+    /// shared stubs, so track and attestation calls can interleave.
+    static func respond(path: String, _ status: Int, json: String = "{}", headers: [String: String] = [:]) {
+        var h = ["Content-Type": "application/json"]
+        for (k, v) in headers {
+            h[k] = v
+        }
+        lock.lock()
+        pathStubs[path, default: []].append(Stub(status: status, headers: h, body: Data(json.utf8), error: nil))
+        lock.unlock()
+    }
+
+    static func requests(path: String) -> [Recorded] {
+        requests.filter { $0.request.url?.path == path }
     }
 
     static func respond(_ status: Int, json: String = "{}", headers: [String: String] = [:]) {
@@ -76,7 +94,11 @@ final class MockURLProtocol: URLProtocol {
         Self.lock.lock()
         Self.recorded.append(Recorded(request: request, body: body))
         let stub: Stub
-        if Self.stubs.count > 1 {
+        let path = request.url?.path ?? ""
+        if var forPath = Self.pathStubs[path], !forPath.isEmpty {
+            stub = forPath.count > 1 ? forPath.removeFirst() : forPath[0]
+            Self.pathStubs[path] = forPath
+        } else if Self.stubs.count > 1 {
             stub = Self.stubs.removeFirst()
         } else {
             stub = Self.stubs.first ?? Stub()
@@ -189,11 +211,15 @@ func makeClient(
     queueStorage: QueueStorage = InMemoryQueueStorage(),
     sleeper: SleepRecorder = SleepRecorder(),
     clock: TestClock = TestClock(),
-    broadcaster: EventBroadcaster = EventBroadcaster(callbackQueue: DispatchQueue(label: "test.callbacks"))
+    broadcaster: EventBroadcaster = EventBroadcaster(callbackQueue: DispatchQueue(label: "test.callbacks")),
+    timeZone: @escaping () -> String? = { "Europe/Lisbon" },
+    attestation: Bool = false,
+    appAttest: AppAttestProvider? = nil,
+    keyStore: AttestationKeyStore? = nil
 ) throws -> MapSocketClient {
     try MapSocketClient(
         publishableKey: key,
-        options: MapSocketOptions(baseUrl: testBaseUrl, logLevel: .none),
+        options: MapSocketOptions(baseUrl: testBaseUrl, logLevel: .none, attestation: attestation),
         locationProvider: provider,
         store: store,
         queueStorage: queueStorage,
@@ -202,7 +228,10 @@ func makeClient(
         broadcaster: broadcaster,
         retryPolicy: .default,
         sleeper: { try await sleeper.sleep($0) },
-        now: { clock.now }
+        now: { clock.now },
+        timeZone: timeZone,
+        appAttestProvider: appAttest,
+        attestationKeyStore: keyStore
     )
 }
 

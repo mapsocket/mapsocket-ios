@@ -28,3 +28,44 @@ final class MapSocketFacadeTests: XCTestCase {
         XCTAssertEqual(MapSocketVersion.userAgent, "mapsocket-ios/0.1.2")
     }
 }
+
+#if canImport(DeviceCheck)
+import DeviceCheck
+
+final class AppleAppAttestProviderTests: XCTestCase {
+    func testMapsDeviceCheckErrors() {
+        XCTAssertEqual(AppleAppAttestProvider.map(DCError(.invalidKey)), .invalidKey)
+        XCTAssertEqual(AppleAppAttestProvider.map(DCError(.featureUnsupported)), .unsupported)
+        XCTAssertEqual(AppleAppAttestProvider.map(NSError(domain: DCErrorDomain, code: DCError.Code.invalidKey.rawValue)), .invalidKey)
+        guard case .failed = AppleAppAttestProvider.map(DCError(.serverUnavailable)) else {
+            return XCTFail("serverUnavailable should be a plain failure")
+        }
+        guard case .failed = AppleAppAttestProvider.map(nil) else {
+            return XCTFail("no error and no result should be a plain failure")
+        }
+    }
+
+    func testUnsupportedInTheSimulatorAndOnMac() {
+        #if targetEnvironment(simulator) || !os(iOS)
+        XCTAssertFalse(AppleAppAttestProvider().isSupported)
+        #endif
+    }
+}
+#endif
+
+#if os(iOS) && canImport(Security)
+final class KeychainAttestationKeyStoreTests: XCTestCase {
+    func testRoundTrip() throws {
+        let store = KeychainAttestationKeyStore(service: "com.mapsocket.sdk.tests", account: UUID().uuidString)
+        store.saveKey(AttestationKey(keyId: "k1", attested: false))
+        guard let loaded = store.loadKey() else {
+            throw XCTSkip("No Keychain access in this test host.")
+        }
+        XCTAssertEqual(loaded, AttestationKey(keyId: "k1", attested: false))
+        store.saveKey(AttestationKey(keyId: "k1", attested: true))
+        XCTAssertEqual(store.loadKey(), AttestationKey(keyId: "k1", attested: true))
+        store.saveKey(nil)
+        XCTAssertNil(store.loadKey())
+    }
+}
+#endif
