@@ -582,7 +582,7 @@ final class TimeZoneTests: XCTestCase {
     }
 
     func testDefaultSourceIsTheDeviceZone() {
-        XCTAssertEqual(MapSocketClient.deviceTimeZone(), TimeZone.autoupdatingCurrent.identifier)
+        XCTAssertEqual(MapSocketClient.deviceTimeZone(), TimeZone.current.identifier)
         XCTAssertFalse((MapSocketClient.deviceTimeZone() ?? "").isEmpty)
     }
 
@@ -594,36 +594,14 @@ final class TimeZoneTests: XCTestCase {
         MockURLProtocol.respond(200, json: trackResponseJSON)
         _ = try await c.trackOnce()
         XCTAssertNil(MockURLProtocol.requests.last?.json?["timeZone"])
-        XCTAssertNil(TrackRequest.make(fix: fix(at: clock.now), userId: "u", stopped: false, foreground: true, deviceId: nil,
-                                       description: nil, metadata: nil, device: testDevice, timeZone: "").timeZone)
-    }
-
-    func testRejectedZoneIsDroppedNotRetried() async throws {
-        let clock = TestClock()
-        let provider = FakeLocationProvider()
-        provider.nextFix = .success(fix(at: clock.now))
-        var zone = "Mars/Olympus_Mons"
-        let c = try trackClient(timeZone: { zone }, provider: provider, clock: clock)
-        MockURLProtocol.respond(400, json: #"{"error":{"code":"invalid_input","message":"timeZone: unknown time zone"}}"#)
-        MockURLProtocol.respond(200, json: trackResponseJSON)
-
-        do {
-            _ = try await c.trackOnce()
-            XCTFail("expected an error")
-        } catch {
-            assertMapSocketError(error, status: 400, code: "invalid_input")
+        func made(_ tz: String) -> String? {
+            TrackRequest.make(fix: fix(at: clock.now), userId: "u", stopped: false, foreground: true, deviceId: nil,
+                              description: nil, metadata: nil, device: testDevice, timeZone: tz).timeZone
         }
-        XCTAssertEqual(MockURLProtocol.requests.count, 1, "not retried")
-        XCTAssertEqual(c.queuedCount, 0, "not queued")
-
-        _ = try await c.trackOnce()
-        XCTAssertEqual(MockURLProtocol.requests.count, 2)
-        XCTAssertNil(MockURLProtocol.requests.last?.json?["timeZone"])
-
-        // The device moves to another zone: that one is sent.
-        zone = "Europe/Lisbon"
-        _ = try await c.trackOnce()
-        XCTAssertEqual(MockURLProtocol.requests.last?.json?["timeZone"] as? String, "Europe/Lisbon")
+        XCTAssertNil(made(""))
+        XCTAssertNil(made(String(repeating: "x", count: 65)), "the API rejects more than 64 characters")
+        XCTAssertEqual(made(String(repeating: "x", count: 64)), String(repeating: "x", count: 64))
+        XCTAssertEqual(made("America/Argentina/ComodRivadavia"), "America/Argentina/ComodRivadavia")
     }
 
     func testOldQueueEntriesWithoutTimeZoneStillDecode() throws {
@@ -638,10 +616,11 @@ final class TimeZoneTests: XCTestCase {
 final class FraudResponseTests: XCTestCase {
     func testDecodesUserFraudDevice() throws {
         let json = """
-        { "user": { "userId": "u1", "fraud": { "device": { "platform": "ios", "verdict": "passed",
+        { "user": { "userId": "u1", "fraud": { "passed": true, "device": { "platform": "ios", "verdict": "passed",
           "attestedAt": "2026-12-24T10:00:00Z", "expiresAt": "2026-12-31T10:00:00Z" } } }, "events": [] }
         """
         let result = try JSONDecoder().decode(TrackResult.self, from: Data(json.utf8))
+        XCTAssertEqual(result.user?.fraud?.passed, true)
         let device = try XCTUnwrap(result.user?.fraud?.device)
         XCTAssertEqual(device.platform, "ios")
         XCTAssertEqual(device.verdict, .passed)

@@ -20,8 +20,6 @@ public final class MapSocketClient {
     let attestor: DeviceAttestor?
 
     private let lock = NSLock()
-    /// A time zone the API rejected (`400 invalid_input`); not sent again while it is the device's zone.
-    private var rejectedTimeZone: String?
     private var decider: TrackingDecider?
     private var oneShotDecider = TrackingDecider(options: .responsive)
     private var sendTail: Task<Void, Never>?
@@ -126,9 +124,9 @@ public final class MapSocketClient {
         }
     }
 
-    /// The device's IANA time zone (`TimeZone.autoupdatingCurrent`, so it follows changes while the app runs).
+    /// The device's IANA time zone (`TimeZone.current.identifier`, e.g. `Europe/Lisbon`); nil when empty.
     public static func deviceTimeZone() -> String? {
-        let id = TimeZone.autoupdatingCurrent.identifier
+        let id = TimeZone.current.identifier
         return id.isEmpty ? nil : id
     }
 
@@ -263,26 +261,8 @@ public final class MapSocketClient {
             description: getDescription(),
             metadata: getMetadata(),
             device: deviceInfo,
-            timeZone: currentTimeZone()
+            timeZone: timeZoneSource()
         )
-    }
-
-    /// The device's time zone, unless the API rejected that name.
-    func currentTimeZone() -> String? {
-        guard let tz = timeZoneSource(), !tz.isEmpty else { return nil }
-        return lock.withCriticalSection { rejectedTimeZone == tz } ? nil : tz
-    }
-
-    /// `400 invalid_input` on a body that carried `timeZone`: stop sending that name (the call itself is not retried).
-    private func noteRejection(_ e: MapSocketError, body: TrackRequest) {
-        guard e.status == 400, e.code == MapSocketError.Code.invalidInput, let tz = body.timeZone else { return }
-        let isNew: Bool = lock.withCriticalSection {
-            defer { rejectedTimeZone = tz }
-            return rejectedTimeZone != tz
-        }
-        if isNew {
-            logger.log(.warning, "The API rejected a track call (invalid_input); no longer sending timeZone \"\(tz)\".")
-        }
     }
 
     // MARK: Background tracking
@@ -449,7 +429,6 @@ public final class MapSocketClient {
                     self.queue.enqueue(body)
                     self.logger.log(.info, "Queued a location (\(e.code)); \(self.queue.count) waiting.")
                 }
-                self.noteRejection(e, body: body)
                 throw e
             }
         }
@@ -469,7 +448,6 @@ public final class MapSocketClient {
                     return e
                 }
                 logger.log(.warning, "Dropped a queued location the API rejected: \(e)")
-                noteRejection(e, body: item.body)
                 queue.remove(id: item.id)
             }
         }

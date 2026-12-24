@@ -2,9 +2,8 @@
 
 ## Unreleased
 
-- Track calls send `timeZone`, the device's IANA time zone (`TimeZone.autoupdatingCurrent.identifier`), for
-  MapSocket's time-zone mismatch check. If the API rejects the name (`400 invalid_input`), the call isn't retried and
-  the field is left out while the device stays in that zone.
+- Track calls send `timeZone`, the device's IANA time zone (`TimeZone.current.identifier`), for MapSocket's
+  time-zone mismatch check; left out when empty.
 - Device attestation with Apple's App Attest, opt-in with `MapSocketOptions(attestation: true)` (default off; nothing
   changes for existing apps). One key per install, its key id in the Keychain (this device only); attested once, then
   assertions, against `POST /v1/fraud/challenge` and `POST /v1/fraud/attest`. Runs in the background at start-up and
@@ -12,11 +11,11 @@
   doesn't include it), re-keys once on `DCError.invalidKey` or `409 attestation_key_unknown`, never delays tracking,
   and skips silently in the Simulator, on a Mac and on unsupported devices. Needs the App Attest capability and the
   Team ID and bundle ID in the MapSocket dashboard (see the README).
-- Track responses decode `user.fraud.device` (`platform`, `verdict`, `attestedAt`, `expiresAt`) as
-  `TrackedUser.fraud`.
+- Track responses decode `user.fraud` as `TrackedUser.fraud`: `passed` and `device` (`platform`, `verdict`,
+  `attestedAt`, `expiresAt`).
 - New public API: `MapSocketOptions.attestation`, `MapSocketClient.attestIfDue()`, `AppAttestProvider`,
   `AppAttestError`, `AppleAppAttestProvider`, `AttestationKey`, `AttestationKeyStore`, `KeychainAttestationKeyStore`,
-  `InMemoryAttestationKeyStore`, `AttestationTiming`, `UserFraud`, `DeviceIntegrity`, `AttestationVerdict`,
+  `InMemoryAttestationKeyStore`, `AttestationTiming`, `UserFraud`, `DeviceAttestation`, `AttestationVerdict`,
   `TrackRequest.timeZone`, and new error codes (`invalid_input`, `attestation_off`, `attestation_not_configured`,
   `invalid_nonce`, `invalid_attestation`, `attestation_key_unknown`).
 - **Tested with fakes only.** The App Attest flow is covered by unit tests with a fake App Attest provider and a

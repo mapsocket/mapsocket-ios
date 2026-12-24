@@ -228,12 +228,14 @@ public struct TrackedUser: Codable, Equatable, Sendable {
 
 /// `user.fraud` in a track response.
 public struct UserFraud: Codable, Equatable, Sendable {
+    /// The user's overall fraud check result, when the API sends one.
+    public let passed: Bool?
     /// The latest device attestation (App Attest on iOS); nil when the device hasn't been attested.
-    public let device: DeviceIntegrity?
+    public let device: DeviceAttestation?
 }
 
 /// `user.fraud.device`: the server's verdict on the device's last attestation.
-public struct DeviceIntegrity: Codable, Equatable, Sendable {
+public struct DeviceAttestation: Codable, Equatable, Sendable {
     /// `ios` or `android`.
     public let platform: String?
     public let verdict: AttestationVerdict

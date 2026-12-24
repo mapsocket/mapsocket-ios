@@ -352,13 +352,14 @@ public struct TrackRequest: Codable, Equatable, Sendable {
     /// Best-effort jailbreak check. A weak signal for the server's fraud score; nothing changes on the device.
     public var rooted: Bool?
     /// The device's IANA time zone (e.g. `Europe/Lisbon`), compared with the location by the server's fraud checks.
+    /// The server ignores names it doesn't know; it rejects only values over 64 characters, which are never sent.
     public var timeZone: String?
     /// ISO-8601, when the fix was recorded. Replayed queue entries keep their original value.
     public var recordedAt: String?
 
     /// Builds the body for one fix. `mocked` comes from the OS (`isSimulated`); omitted when the OS can't tell.
-    /// `speed` / `course` are omitted when unknown; `emulator` / `rooted` when they weren't checked; `timeZone` when nil
-    /// or empty.
+    /// `speed` / `course` are omitted when unknown; `emulator` / `rooted` when they weren't checked; `timeZone` when nil,
+    /// empty or longer than 64 characters.
     public static func make(
         fix: LocationFix,
         userId: String,
@@ -389,7 +390,7 @@ public struct TrackRequest: Codable, Equatable, Sendable {
             course: fix.course.flatMap { FixSignals.course($0) },
             emulator: device.emulator,
             rooted: device.rooted,
-            timeZone: (timeZone?.isEmpty ?? true) ? nil : timeZone,
+            timeZone: timeZone.flatMap { $0.isEmpty || $0.count > 64 ? nil : $0 },
             recordedAt: ISO8601.string(from: fix.timestamp)
         )
     }

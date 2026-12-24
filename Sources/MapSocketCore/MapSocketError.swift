@@ -57,7 +57,7 @@ public struct MapSocketError: Error, Equatable, CustomStringConvertible, Localiz
         public static let serverError = "server_error"
         public static let forbidden = "forbidden"
         public static let httpError = "http_error"
-        /// A body field the API rejected (e.g. an unknown `timeZone`).
+        /// A body field the API rejected as malformed.
         public static let invalidInput = "invalid_input"
         /// Device attestation: App Attest is off for the project.
         public static let attestationOff = "attestation_off"
