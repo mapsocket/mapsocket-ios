@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 — 2026-12-24
 
 - Track calls now send `speed` (m/s) and `course` (degrees) from the fix, left out when CoreLocation reports them as
   unknown. `speed` was already read from the fix but not sent. `LocationFix` gains `course`.

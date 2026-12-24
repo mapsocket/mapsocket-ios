@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'MapSocket'
-  s.version          = '0.1.1'
+  s.version          = '0.1.2'
   s.summary          = 'MapSocket iOS SDK: location tracking, geofence events, trips, places and elevation.'
   s.description      = <<-DESC
     Tracks the device's location in the background with battery-aware presets (efficient, responsive, continuous),
