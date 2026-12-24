@@ -2,9 +2,9 @@ import Foundation
 
 /// Device signals sent with each track call (`emulator`, `rooted`). They only add to MapSocket's server-side fraud
 /// score: the SDK never blocks, refuses or changes behaviour because of them.
-public enum DeviceSignals {
+enum DeviceSignals {
     /// True in the iOS Simulator, false on a device; nil on other platforms.
-    public static var isSimulator: Bool? {
+    static var isSimulator: Bool? {
         #if os(iOS)
         #if targetEnvironment(simulator)
         return true
@@ -19,7 +19,7 @@ public enum DeviceSignals {
     /// Best-effort jailbreak check on a real iPhone or iPad. Nil where the check means nothing: the Simulator, Mac
     /// Catalyst and iPad apps running on a Mac (they see the Mac's file system, which has `/bin/bash`), and non-iOS
     /// platforms.
-    public static func isJailbroken() -> Bool? {
+    static func isJailbroken() -> Bool? {
         #if os(iOS) && !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
         if ProcessInfo.processInfo.isiOSAppOnMac { return nil }
         let fm = FileManager.default
@@ -35,10 +35,10 @@ public enum DeviceSignals {
 
 /// The jailbreak heuristics, with the file system injected so they can be tested anywhere. A weak signal: a jailbreak
 /// can hide all of these, and nothing here is proof.
-public enum JailbreakCheck {
+enum JailbreakCheck {
     /// Files that exist on common jailbreaks (package managers, Substrate, a shell, SSH, rootless `/var/jb`) and not
     /// inside a stock iOS app sandbox.
-    public static let paths: [String] = [
+    static let paths: [String] = [
         "/Applications/Cydia.app",
         "/Applications/Sileo.app",
         "/Applications/Zebra.app",
@@ -52,7 +52,7 @@ public enum JailbreakCheck {
     ]
 
     /// True when any jailbreak file exists or the app can write outside its sandbox.
-    public static func isJailbroken(fileExists: (String) -> Bool, canWriteOutsideSandbox: () -> Bool) -> Bool {
+    static func isJailbroken(fileExists: (String) -> Bool, canWriteOutsideSandbox: () -> Bool) -> Bool {
         paths.contains(where: fileExists) || canWriteOutsideSandbox()
     }
 

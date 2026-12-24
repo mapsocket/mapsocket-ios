@@ -261,7 +261,8 @@ public struct DeviceInfo: Equatable, Sendable {
     public var deviceModel: String
     /// Running in the iOS Simulator. Nil when not checked (non-iOS platforms).
     public var emulator: Bool?
-    /// Best-effort jailbreak check (see `JailbreakCheck`). Nil when not checked (Simulator, Mac, non-iOS platforms).
+    /// Best-effort jailbreak check (known jailbreak files, or writable `/private`). Nil when not checked (Simulator,
+    /// Mac, non-iOS platforms).
     public var rooted: Bool?
 
     public init(
