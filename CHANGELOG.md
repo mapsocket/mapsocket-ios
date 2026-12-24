@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Track calls send `timeZone`, the device's IANA time zone (`TimeZone.current.identifier`), for MapSocket's
-  time-zone mismatch check; left out when empty.
+- Track calls send `timeZone`, the device's IANA time zone (`TimeZone.autoupdatingCurrent.identifier`, which
+  follows zone changes while the app runs), for MapSocket's time-zone mismatch check; left out when empty.
 - Device attestation with Apple's App Attest, opt-in with `MapSocketOptions(attestation: true)` (default off; nothing
   changes for existing apps). One key per install, its key id in the Keychain (this device only); attested once, then
   assertions, against `POST /v1/fraud/challenge` and `POST /v1/fraud/attest`. Runs in the background at start-up and

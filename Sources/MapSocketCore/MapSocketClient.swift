@@ -124,9 +124,10 @@ public final class MapSocketClient {
         }
     }
 
-    /// The device's IANA time zone (`TimeZone.current.identifier`, e.g. `Europe/Lisbon`); nil when empty.
+    /// The device's IANA time zone (`TimeZone.autoupdatingCurrent.identifier`, e.g. `Europe/Lisbon`, so it follows
+    /// zone changes while the app runs); nil when empty.
     public static func deviceTimeZone() -> String? {
-        let id = TimeZone.current.identifier
+        let id = TimeZone.autoupdatingCurrent.identifier
         return id.isEmpty ? nil : id
     }
 

@@ -149,8 +149,8 @@ set only with Always permission and the `location` background mode.
   `deviceType`, `deviceOS`, `deviceMake`, `deviceModel` and a per-install `deviceId` filled in.
 - `speed` (m/s) and `course` (degrees, 0–360) from the fix; left out when CoreLocation reports them as unknown
   (negative value or negative accuracy).
-- `timeZone`: the device's IANA time zone (`TimeZone.current.identifier`, e.g. `Europe/Lisbon`), which the server
-  compares with the location. Left out when empty.
+- `timeZone`: the device's IANA time zone (`TimeZone.autoupdatingCurrent.identifier`, e.g. `Europe/Lisbon`, so it
+  follows zone changes while the app runs), which the server compares with the location. Left out when empty.
 - `emulator`: `true` in the iOS Simulator. `rooted`: a best-effort jailbreak check (files such as
   `/Applications/Cydia.app`, `/bin/bash`, `/var/jb`, or the app being able to write to `/private`); not sent from the
   Simulator or when an iPad app runs on a Mac. Both only add to MapSocket's server-side fraud score: the SDK never

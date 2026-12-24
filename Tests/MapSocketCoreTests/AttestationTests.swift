@@ -582,7 +582,7 @@ final class TimeZoneTests: XCTestCase {
     }
 
     func testDefaultSourceIsTheDeviceZone() {
-        XCTAssertEqual(MapSocketClient.deviceTimeZone(), TimeZone.current.identifier)
+        XCTAssertEqual(MapSocketClient.deviceTimeZone(), TimeZone.autoupdatingCurrent.identifier)
         XCTAssertFalse((MapSocketClient.deviceTimeZone() ?? "").isEmpty)
     }
 
