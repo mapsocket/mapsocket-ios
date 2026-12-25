@@ -721,6 +721,37 @@ final class FraudResponseTests: XCTestCase {
         XCTAssertEqual(device.expiresAt, "2026-12-31T10:00:00Z")
     }
 
+    /// A track response to a publishable key: `user.fraud` is only `{ passed, device }`, and the user has `recordedAt`.
+    func testDecodesThePublishableKeyFraudObject() throws {
+        let json = """
+        { "user": { "userId": "u1", "recordedAt": "2026-12-25T09:59:58.000Z", "lastSeenAt": "2026-12-25T10:00:00.000Z",
+          "fraud": { "passed": false, "device": null } }, "events": [{ "id": "e1", "type": "user.failed_fraud_check",
+          "userId": "u1" }], "geofences": [] }
+        """
+        let result = try JSONDecoder().decode(TrackResult.self, from: Data(json.utf8))
+        XCTAssertEqual(result.user?.fraud, UserFraud(passed: false, device: nil))
+        XCTAssertEqual(result.user?.recordedAt, "2026-12-25T09:59:58.000Z")
+        XCTAssertEqual(result.user?.lastSeenAt, "2026-12-25T10:00:00.000Z")
+        XCTAssertEqual(result.events.count, 1)
+        let passedOnly = try JSONDecoder().decode(TrackResult.self, from: Data(#"{"user":{"userId":"u1","fraud":{"passed":true}}}"#.utf8))
+        XCTAssertEqual(passedOnly.user?.fraud, UserFraud(passed: true, device: nil))
+    }
+
+    /// The whole object (secret key, webhooks) still decodes: the fields the SDK doesn't model are ignored.
+    func testIgnoresTheSecretKeyFraudFields() throws {
+        let json = """
+        { "user": { "userId": "u1", "fraud": { "passed": false, "bypassed": false, "blocked": true,
+          "blockedUntil": null, "mocked": false, "jumped": true, "inaccurate": false, "countryNotAllowed": false,
+          "failureReasons": ["fraud_jumped_single_device"], "score": 70, "level": "high",
+          "signals": [{ "code": "fraud_jumped_single_device", "weight": 70, "data": { "speedKmh": 4200 } }],
+          "network": null, "device": null, "lastMockedAt": null, "lastJumpedAt": "2026-12-25T10:00:00Z",
+          "lastInaccurateAt": null } } }
+        """
+        let result = try JSONDecoder().decode(TrackResult.self, from: Data(json.utf8))
+        XCTAssertEqual(result.user?.fraud, UserFraud(passed: false, device: nil))
+        XCTAssertNil(result.user?.recordedAt)
+    }
+
     func testToleratesNullsAndNewVerdicts() throws {
         let none = try JSONDecoder().decode(TrackResult.self, from: Data(#"{"user":{"userId":"u1","fraud":{"device":null}}}"#.utf8))
         XCTAssertNotNil(none.user?.fraud)

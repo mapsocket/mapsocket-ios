@@ -185,7 +185,9 @@ What the SDK does:
   verdict. The lifetime comes from server times, so a wrong device clock doesn't shift it, and a stored retry time
   implausibly far ahead (left by a clock that was set ahead) is ignored. After an `unknown` verdict or an error it waits 1 h, doubling up to 24 h. If the project
   isn't set up (`409 attestation_off` / `attestation_not_configured`) or the plan doesn't include it
-  (`402 plan_limit`), it waits 24 h; the SDK logs a warning for the 409s.
+  (`402 plan_limit`), it waits 24 h; the SDK logs a warning for the 409s. A `429 rate_limited` from either call (the
+  server allows 10 challenges a minute per device and 60 per client address) is a backoff, not a failed attestation:
+  it waits the usual backoff (from 1 h) or the `Retry-After`, whichever is longer, and keeps the key.
 - If Apple reports the key invalid (`DCError.invalidKey`, e.g. after a restore) or MapSocket doesn't know it
   (`409 attestation_key_unknown`), it discards the key and starts again with a new one, once per attempt.
 - Never blocks or delays tracking: it runs in the background and track calls go out regardless.
@@ -194,7 +196,9 @@ What the SDK does:
 
 The verdict comes back on track responses as `result.user?.fraud?.device`: `platform`, `verdict` (`.passed`,
 `.failed`, `.unknown`), `attestedAt`, `expiresAt`. Like `emulator` and `rooted`, it only feeds MapSocket's
-server-side fraud checks; the SDK doesn't change behaviour on the device because of it.
+server-side fraud checks; the SDK doesn't change behaviour on the device because of it. With the SDK's publishable
+key, `user.fraud` holds only `passed` and `device`; the score, signals and block state are for your server (secret
+key, webhooks, `GET /v1/fraud/users/{userId}`).
 
 ## Errors
 

@@ -12,7 +12,13 @@
   and skips silently in the Simulator, on a Mac and on unsupported devices. Needs the App Attest capability and the
   Team ID and bundle ID in the MapSocket dashboard (see the README).
 - Track responses decode `user.fraud` as `TrackedUser.fraud`: `passed` and `device` (`platform`, `verdict`,
-  `attestedAt`, `expiresAt`).
+  `attestedAt`, `expiresAt`). That is all a publishable key now gets in `user.fraud`; both are optional and other
+  fields are ignored, so the reduced object and the whole one (secret key, webhooks) both decode.
+- `TrackedUser.recordedAt`: the stored location's own time. `lastSeenAt` is documented as the server's clock when
+  the fix arrived.
+- README: a `429 rate_limited` from `POST /v1/fraud/challenge` (10 a minute per device, 60 per client address) or
+  `/attest` backs off (the usual ladder from 1 h, or `Retry-After` if longer) and keeps the key; this was already the
+  behaviour.
 - New public API: `MapSocketOptions.attestation`, `MapSocketClient.attestIfDue()`, `AppAttestProvider`,
   `AppAttestError`, `AppleAppAttestProvider`, `AttestationKey`, `AttestationKeyStore`, `KeychainAttestationKeyStore`,
   `InMemoryAttestationKeyStore`, `AttestationTiming`, `UserFraud`, `DeviceAttestation`, `AttestationVerdict`,

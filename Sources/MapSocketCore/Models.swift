@@ -220,6 +220,10 @@ public struct TrackedUser: Codable, Equatable, Sendable {
     public let country: Region?
     public let state: Region?
     public let metadata: [String: JSONValue]?
+    /// ISO-8601. The stored location's own time: the `recordedAt` the fix was sent with (taken as now if it was more
+    /// than 5 minutes ahead). Nil from servers that don't send it.
+    public let recordedAt: String?
+    /// ISO-8601. When MapSocket last received a fix for this user, by the server's clock (not the fix's `recordedAt`).
     public let lastSeenAt: String?
     public let updatedAt: String?
     /// Fraud check state for this user; nil when the API didn't send it.
@@ -227,6 +231,11 @@ public struct TrackedUser: Codable, Equatable, Sendable {
 }
 
 /// `user.fraud` in a track response.
+///
+/// The SDK's publishable key gets only `passed` and `device` here; the score, level, signals, reasons, block and
+/// bypass state and network facts go to secret-key calls, webhooks and `GET /v1/fraud/users/{userId}` on your server.
+/// Both fields are optional and anything else in the object is ignored, so decoding never fails on what the server
+/// leaves out or adds.
 public struct UserFraud: Codable, Equatable, Sendable {
     /// The user's overall fraud check result, when the API sends one.
     public let passed: Bool?
