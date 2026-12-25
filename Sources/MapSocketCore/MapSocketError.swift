@@ -57,6 +57,18 @@ public struct MapSocketError: Error, Equatable, CustomStringConvertible, Localiz
         public static let serverError = "server_error"
         public static let forbidden = "forbidden"
         public static let httpError = "http_error"
+        /// A body field the API rejected as malformed.
+        public static let invalidInput = "invalid_input"
+        /// Device attestation: App Attest is off for the project.
+        public static let attestationOff = "attestation_off"
+        /// Device attestation: the project has no Team ID / bundle ID set for App Attest.
+        public static let attestationNotConfigured = "attestation_not_configured"
+        /// Device attestation: the challenge nonce is unknown, used or expired.
+        public static let invalidNonce = "invalid_nonce"
+        /// Device attestation: the attestation or assertion didn't verify.
+        public static let invalidAttestation = "invalid_attestation"
+        /// Device attestation: the server doesn't know this App Attest key.
+        public static let attestationKeyUnknown = "attestation_key_unknown"
 
         // From the SDK (status 0).
         /// The request never got an HTTP response (offline, DNS, timeout, connection reset).

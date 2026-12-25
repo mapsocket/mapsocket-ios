@@ -15,6 +15,9 @@ public final class MapSocketClient {
     let deviceInfo: DeviceInfo
     let logger: MapSocketLogger
     let now: () -> Date
+    let timeZoneSource: () -> String?
+    /// Device attestation (App Attest); nil unless `options.attestation` is on and a provider was given.
+    let attestor: DeviceAttestor?
 
     private let lock = NSLock()
     private var decider: TrackingDecider?
@@ -25,6 +28,9 @@ public final class MapSocketClient {
     /// How often, while tracking with standard updates, the client checks for "no fix for a while" (stationary).
     static let heartbeatInterval: TimeInterval = 30
 
+    /// - Parameters:
+    ///   - appAttestProvider: App Attest, used only when `options.attestation` is on. Nil: no device attestation.
+    ///   - attestationKeyStore: Where the App Attest key id is kept (the facade uses the Keychain). Nil: in memory only.
     /// - Throws: `MapSocketError` `secret_key_not_allowed` for an `sk_` key, `invalid_key` for an empty one.
     public convenience init(
         publishableKey: String,
@@ -34,7 +40,9 @@ public final class MapSocketClient {
         queueStorage: QueueStorage = FileQueueStorage(url: FileQueueStorage.defaultURL()),
         urlSession: URLSession? = nil,
         deviceInfo: DeviceInfo = .current,
-        broadcaster: EventBroadcaster = EventBroadcaster()
+        broadcaster: EventBroadcaster = EventBroadcaster(),
+        appAttestProvider: AppAttestProvider? = nil,
+        attestationKeyStore: AttestationKeyStore? = nil
     ) throws {
         try self.init(
             publishableKey: publishableKey,
@@ -49,7 +57,9 @@ public final class MapSocketClient {
             sleeper: { seconds in
                 try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
             },
-            now: { Date() }
+            now: { Date() },
+            appAttestProvider: appAttestProvider,
+            attestationKeyStore: attestationKeyStore
         )
     }
 
@@ -64,7 +74,10 @@ public final class MapSocketClient {
         broadcaster: EventBroadcaster,
         retryPolicy: RetryPolicy,
         sleeper: @escaping (TimeInterval) async throws -> Void,
-        now: @escaping () -> Date
+        now: @escaping () -> Date,
+        timeZone: @escaping () -> String? = MapSocketClient.deviceTimeZone,
+        appAttestProvider: AppAttestProvider? = nil,
+        attestationKeyStore: AttestationKeyStore? = nil
     ) throws {
         let key = try KeyValidator.validatePublishableKey(publishableKey)
         let logger = MapSocketLogger(level: options.logLevel)
@@ -87,6 +100,35 @@ public final class MapSocketClient {
         self.deviceInfo = deviceInfo
         self.broadcaster = broadcaster
         self.now = now
+        self.timeZoneSource = timeZone
+        if options.attestation, let attestProvider = appAttestProvider {
+            if attestationKeyStore == nil {
+                logger.log(.warning, "No attestation key store given; the App Attest key lasts only until the app quits.")
+            }
+            self.attestor = DeviceAttestor(
+                provider: attestProvider,
+                keyStore: attestationKeyStore ?? InMemoryAttestationKeyStore(),
+                store: store,
+                api: api,
+                logger: logger,
+                now: now,
+                userId: { store.string(forKey: StoreKey.userId) },
+                deviceId: { MapSocketClient.deviceId(in: store) },
+                beginBackgroundWork: { [weak locationProvider] in locationProvider?.beginBackgroundWork() ?? {} }
+            )
+        } else {
+            if options.attestation {
+                logger.log(.debug, "Device attestation is on but App Attest isn't available here; skipped.")
+            }
+            self.attestor = nil
+        }
+    }
+
+    /// The device's IANA time zone (`TimeZone.autoupdatingCurrent.identifier`, e.g. `Europe/Lisbon`, so it follows
+    /// zone changes while the app runs); nil when empty.
+    public static func deviceTimeZone() -> String? {
+        let id = TimeZone.autoupdatingCurrent.identifier
+        return id.isEmpty ? nil : id
     }
 
     // MARK: User
@@ -97,6 +139,7 @@ public final class MapSocketClient {
             logger.log(.error, "userId is longer than 128 characters; the API will reject it.")
         }
         store.set((trimmed?.isEmpty ?? true) ? nil : trimmed, forKey: StoreKey.userId)
+        attestor?.kick()
     }
 
     public func getUserId() -> String? {
@@ -128,12 +171,25 @@ public final class MapSocketClient {
 
     /// A random id generated once per install and persisted (sent as `deviceId`).
     public var deviceId: String {
+        Self.deviceId(in: store)
+    }
+
+    static func deviceId(in store: KeyValueStore) -> String {
         if let id = store.string(forKey: StoreKey.deviceId) {
             return id
         }
         let id = UUID().uuidString
         store.set(id, forKey: StoreKey.deviceId)
         return id
+    }
+
+    // MARK: Device attestation
+
+    /// Starts device attestation in the background when `options.attestation` is on, App Attest is supported, a user
+    /// id is set and an attempt is due. Returns at once; never delays tracking. `MapSocket.initialize` calls it, and so
+    /// does every track call, so an expired verdict is renewed without a timer.
+    public func attestIfDue() {
+        attestor?.kick()
     }
 
     func requireUserId() throws -> String {
@@ -205,7 +261,8 @@ public final class MapSocketClient {
             deviceId: deviceId,
             description: getDescription(),
             metadata: getMetadata(),
-            device: deviceInfo
+            device: deviceInfo,
+            timeZone: timeZoneSource()
         )
     }
 
@@ -269,6 +326,7 @@ public final class MapSocketClient {
 
     /// Stops location updates without forgetting that tracking is on (used when the facade is re-initialized).
     public func suspend() {
+        attestor?.cancel()
         lock.withCriticalSection {
             decider = nil
         }
@@ -358,7 +416,8 @@ public final class MapSocketClient {
 
     /// Replays the queue, then sends `body`. If the queue can't be emptied (still offline), `body` joins it.
     func sendTrack(_ body: TrackRequest) async throws -> TrackResult {
-        try await serialized { [self] in
+        attestor?.kick()
+        return try await serialized { [self] in
             if let error = await self.replayQueue() {
                 self.queue.enqueue(body)
                 throw error

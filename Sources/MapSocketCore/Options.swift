@@ -31,17 +31,24 @@ public struct MapSocketOptions: Sendable {
     public var timeout: TimeInterval
     /// Overrides `User-Agent` (wrappers send e.g. `mapsocket-react-native/0.1.0`). Nil: `mapsocket-ios/<version>`.
     public var userAgent: String?
+    /// Device attestation with Apple's App Attest, for MapSocket's fraud checks. Off by default. Needs the App Attest
+    /// capability in the app and the Team ID and bundle ID in the MapSocket dashboard (see the README). Runs in the
+    /// background and never delays tracking; skipped silently where App Attest isn't supported (Simulator, Mac, older
+    /// devices).
+    public var attestation: Bool
 
     public init(
         baseUrl: URL = MapSocketOptions.defaultBaseUrl,
         logLevel: LogLevel = .warning,
         timeout: TimeInterval = 10,
-        userAgent: String? = nil
+        userAgent: String? = nil,
+        attestation: Bool = false
     ) {
         self.baseUrl = baseUrl
         self.logLevel = logLevel
         self.timeout = timeout
         self.userAgent = userAgent
+        self.attestation = attestation
     }
 }
 

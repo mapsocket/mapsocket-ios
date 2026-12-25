@@ -29,6 +29,16 @@ public enum MapSocket {
 
     private static let provider: LocationProvider = makeProvider()
 
+    /// App Attest on iOS when `options.attestation` is on; nil elsewhere (skipped silently).
+    private static func makeAttestation(_ options: MapSocketOptions) -> (AppAttestProvider, AttestationKeyStore)? {
+        guard options.attestation else { return nil }
+        #if os(iOS) && canImport(DeviceCheck)
+        return (AppleAppAttestProvider(), KeychainAttestationKeyStore())
+        #else
+        return nil
+        #endif
+    }
+
     private static var current: MapSocketClient? {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -48,15 +58,19 @@ public enum MapSocket {
 
     // MARK: Setup
 
-    /// Sets the key and options, and resumes tracking if it was on when the app last ran.
+    /// Sets the key and options, and resumes tracking if it was on when the app last ran. With
+    /// `options.attestation`, also starts device attestation (App Attest) in the background.
     /// - Throws: `MapSocketError` `secret_key_not_allowed` for an `sk_` key ("Secret keys must never ship in apps; use a
     ///   publishable key (pk_live_…)"), `invalid_key` for an empty key.
     public static func initialize(publishableKey: String, options: MapSocketOptions = MapSocketOptions()) throws {
+        let attestation = makeAttestation(options)
         let newClient = try MapSocketClient(
             publishableKey: publishableKey,
             options: options,
             locationProvider: provider,
-            broadcaster: broadcaster
+            broadcaster: broadcaster,
+            appAttestProvider: attestation?.0,
+            attestationKeyStore: attestation?.1
         )
         stateLock.lock()
         let old = client
@@ -65,6 +79,7 @@ public enum MapSocket {
         old?.suspend()
         provider.prepare()
         newClient.resumeTrackingIfNeeded()
+        newClient.attestIfDue()
     }
 
     public static var isInitialized: Bool { current != nil }

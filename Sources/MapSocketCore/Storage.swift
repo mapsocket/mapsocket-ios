@@ -75,6 +75,8 @@ enum StoreKey {
     static let trackingEnabled = "mapsocket.trackingEnabled"
     static let trackingOptions = "mapsocket.trackingOptions"
     static let tripId = "mapsocket.tripId"
+    /// Device attestation schedule (next attempt, backoff). The App Attest key id itself is in the Keychain.
+    static let attestation = "mapsocket.attestation"
 }
 
 /// Where the offline queue lives.

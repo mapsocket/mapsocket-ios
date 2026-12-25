@@ -6,6 +6,7 @@ Location tracking, geofence events, trips, places and elevation for iOS apps, on
 - Background tracking with battery-aware presets: `efficient`, `responsive`, `continuous`
 - Geofence, place, country/state and trip events, through a delegate or an `AsyncStream`
 - Offline queue (replayed in order), automatic retries, stationary detection, mock-location flag
+- Optional device attestation with Apple's App Attest, for MapSocket's fraud checks
 - `getContext`, `searchPlaces`, `getElevation`, trips
 - iOS 15+, Swift 5.9, no dependencies
 
@@ -148,6 +149,8 @@ set only with Always permission and the `location` background mode.
   `deviceType`, `deviceOS`, `deviceMake`, `deviceModel` and a per-install `deviceId` filled in.
 - `speed` (m/s) and `course` (degrees, 0–360) from the fix; left out when CoreLocation reports them as unknown
   (negative value or negative accuracy).
+- `timeZone`: the device's IANA time zone (`TimeZone.autoupdatingCurrent.identifier`, e.g. `Europe/Lisbon`, so it
+  follows zone changes while the app runs), which the server compares with the location. Left out when empty.
 - `emulator`: `true` in the iOS Simulator. `rooted`: a best-effort jailbreak check (files such as
   `/Applications/Cydia.app`, `/bin/bash`, `/var/jb`, or the app being able to write to `/private`); not sent from the
   Simulator or when an iPad app runs on a Mac. Both only add to MapSocket's server-side fraud score: the SDK never
@@ -155,6 +158,47 @@ set only with Always permission and the `location` background mode.
 - Failed calls that can succeed later (offline, 429 `rate_limited`, 502/503/504) are queued — up to 50, oldest dropped,
   in `Application Support/MapSocket/queue.json` — and replayed in order, with their original `recordedAt`, before the
   next location is sent. Calls the API rejects for good (4xx) are not queued.
+
+## Device attestation (App Attest)
+
+Off by default. Turn it on to have the SDK prove to MapSocket that track calls come from your genuine app on a real
+Apple device, using Apple's [App Attest](https://developer.apple.com/documentation/devicecheck/establishing-your-app-s-integrity):
+
+```swift
+try MapSocket.initialize(publishableKey: "pk_live_example", options: MapSocketOptions(attestation: true))
+```
+
+Set up, once:
+
+1. **Xcode:** Signing & Capabilities → + Capability → **App Attest**. This adds the entitlement
+   `com.apple.developer.devicecheck.appattest-environment` (`development` or `production`; MapSocket accepts both).
+2. **MapSocket dashboard:** Settings → Geofencing → fraud → device integrity: set your **Team ID** and your app's
+   **bundle ID**.
+
+What the SDK does:
+
+- Generates one App Attest key per install and keeps its key id in the Keychain (this device only, not synced).
+- Attests the key once (`POST /v1/fraud/attest` with an attestation), then sends assertions. Each attempt starts with
+  a one-time challenge (`POST /v1/fraud/challenge`); `clientDataHash` is the SHA-256 of the nonce.
+- Runs at start-up (`initialize`, or `setUserId` if no user id was set yet) and again on the first track call once a
+  verdict is close to expiring: `max(10 min, 10 % of its lifetime)` before `expiresAt`, so there is no gap without a
+  verdict. The lifetime comes from server times, so a wrong device clock doesn't shift it, and a stored retry time
+  implausibly far ahead (left by a clock that was set ahead) is ignored. After an `unknown` verdict or an error it waits 1 h, doubling up to 24 h. If the project
+  isn't set up (`409 attestation_off` / `attestation_not_configured`) or the plan doesn't include it
+  (`402 plan_limit`), it waits 24 h; the SDK logs a warning for the 409s. A `429 rate_limited` from either call (the
+  server allows 10 challenges a minute per device and 60 per client address) is a backoff, not a failed attestation:
+  it waits the usual backoff (from 1 h) or the `Retry-After`, whichever is longer, and keeps the key.
+- If Apple reports the key invalid (`DCError.invalidKey`, e.g. after a restore) or MapSocket doesn't know it
+  (`409 attestation_key_unknown`), it discards the key and starts again with a new one, once per attempt.
+- Never blocks or delays tracking: it runs in the background and track calls go out regardless.
+- Skips silently in the Simulator, on a Mac (Mac Catalyst or an iPad app on a Mac) and on devices without App Attest.
+- Needs no permission or Info.plist entry.
+
+The verdict comes back on track responses as `result.user?.fraud?.device`: `platform`, `verdict` (`.passed`,
+`.failed`, `.unknown`), `attestedAt`, `expiresAt`. Like `emulator` and `rooted`, it only feeds MapSocket's
+server-side fraud checks; the SDK doesn't change behaviour on the device because of it. With the SDK's publishable
+key, `user.fraud` holds only `passed` and `device`; the score, signals and block state are for your server (secret
+key, webhooks, `GET /v1/fraud/users/{userId}`).
 
 ## Errors
 
@@ -180,7 +224,8 @@ honouring `Retry-After`) only on 429 `rate_limited`, 502/503/504 and network err
 try MapSocket.initialize(publishableKey: "pk_live_example", options: MapSocketOptions(
     baseUrl: URL(string: "https://api.mapsocket.com")!,   // default
     logLevel: .warning,                                    // .none, .error, .warning, .info, .debug
-    timeout: 10                                            // seconds per request
+    timeout: 10,                                           // seconds per request
+    attestation: false                                     // App Attest device attestation (see above)
 ))
 ```
 

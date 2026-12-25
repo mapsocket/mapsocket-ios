@@ -121,6 +121,16 @@ final class APIClient {
         try await send(method: "PATCH", path: "/trips/" + Self.pathSegment(id), body: try encode(body))
     }
 
+    /// `POST /v1/fraud/challenge`. One attempt: the attestor schedules its own backoff.
+    func fraudChallenge(_ body: AttestationChallengeBody) async throws -> AttestationChallenge {
+        try await send(method: "POST", path: "/fraud/challenge", body: try encode(body), retries: false)
+    }
+
+    /// `POST /v1/fraud/attest`. One attempt: the attestor schedules its own backoff.
+    func fraudAttest(_ body: AttestationBody) async throws -> AttestationResult {
+        try await send(method: "POST", path: "/fraud/attest", body: try encode(body), retries: false)
+    }
+
     // MARK: Request building
 
     func makeRequest(method: String, path: String, query: [URLQueryItem] = [], body: Data? = nil) throws -> URLRequest {
@@ -185,9 +195,15 @@ final class APIClient {
 
     // MARK: Sending
 
-    func send<T: Decodable>(method: String, path: String, query: [URLQueryItem] = [], body: Data? = nil) async throws -> T {
+    func send<T: Decodable>(
+        method: String,
+        path: String,
+        query: [URLQueryItem] = [],
+        body: Data? = nil,
+        retries: Bool = true
+    ) async throws -> T {
         let request = try makeRequest(method: method, path: path, query: query, body: body)
-        let data = try await execute(request)
+        let data = try await execute(request, retries: retries)
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
@@ -195,8 +211,8 @@ final class APIClient {
         }
     }
 
-    /// Sends with retries; returns the body of a 2xx response or throws a `MapSocketError`.
-    func execute(_ request: URLRequest) async throws -> Data {
+    /// Sends with retries (unless `retries` is false); returns the body of a 2xx response or throws a `MapSocketError`.
+    func execute(_ request: URLRequest, retries: Bool = true) async throws -> Data {
         var attempt = 0
         while true {
             let error: MapSocketError
@@ -214,7 +230,7 @@ final class APIClient {
                 error = e
             }
             let tooLong = (error.retryAfter ?? 0) > retryPolicy.maxRetryAfter
-            guard error.isRetryable, attempt < retryPolicy.maxRetries, !tooLong else {
+            guard retries, error.isRetryable, attempt < retryPolicy.maxRetries, !tooLong else {
                 logger.log(.debug, "\(request.httpMethod ?? "") \(request.url?.path ?? ""): \(error)")
                 throw error
             }
