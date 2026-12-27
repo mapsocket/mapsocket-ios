@@ -511,9 +511,9 @@ public final class MapSocketClient {
     /// `tag` keeps only geofences with that tag. Stateless: no user is updated and no events fire.
     /// - Throws: `invalid_request` before any network call for no points, more than 1,000, a coordinate out of range or
     ///   an `id` over 128 characters.
-    public func checkGeofences(_ points: [CheckPoint], tag: String? = nil) async throws -> [PointCheckResult] {
+    public func checkPoints(_ points: [CheckPoint], tag: String? = nil) async throws -> [PointCheckResult] {
         guard !points.isEmpty, points.count <= 1000 else {
-            throw MapSocketError(status: 0, code: MapSocketError.Code.invalidRequest, message: "checkGeofences takes 1–1,000 points.")
+            throw MapSocketError(status: 0, code: MapSocketError.Code.invalidRequest, message: "checkPoints takes 1–1,000 points.")
         }
         for p in points {
             try validate(latitude: p.latitude, longitude: p.longitude)
@@ -521,7 +521,7 @@ public final class MapSocketClient {
                 throw MapSocketError(status: 0, code: MapSocketError.Code.invalidRequest, message: "A point id must be at most 128 characters.")
             }
         }
-        return try await api.checkGeofences(CheckPointsBody(points: points, tag: tag))
+        return try await api.checkPoints(CheckPointsBody(points: points, tag: tag))
     }
 
     /// Whether a point is inside one geofence, and how far it is from its edge

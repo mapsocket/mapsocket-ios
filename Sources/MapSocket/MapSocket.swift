@@ -239,8 +239,8 @@ public enum MapSocket {
 
     /// Which geofences contain each of 1–1,000 points (`POST /v1/geofences/check`), in input order. Stateless: no
     /// user is updated and no events fire.
-    public static func checkGeofences(_ points: [CheckPoint], tag: String? = nil) async throws -> [PointCheckResult] {
-        try await requireClient().checkGeofences(points, tag: tag)
+    public static func checkPoints(_ points: [CheckPoint], tag: String? = nil) async throws -> [PointCheckResult] {
+        try await requireClient().checkPoints(points, tag: tag)
     }
 
     /// Whether a point is inside one geofence, and its distance to the edge

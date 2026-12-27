@@ -163,7 +163,7 @@ final class GeofenceChecksAndTripStopsTests: XCTestCase {
 
     // MARK: Geofence checks
 
-    func testCheckGeofencesBodyAndResults() async throws {
+    func testCheckPointsBodyAndResults() async throws {
         let client = try makeClient()
         MockURLProtocol.respond(200, json: """
         { "results": [
@@ -172,7 +172,7 @@ final class GeofenceChecksAndTripStopsTests: XCTestCase {
             { "id": null, "latitude": 0, "longitude": 0, "inside": false, "geofences": [] }
         ] }
         """)
-        let results = try await client.checkGeofences(
+        let results = try await client.checkPoints(
             [CheckPoint(id: "a-1", latitude: 38.7102, longitude: -9.1404), CheckPoint(latitude: 0, longitude: 0)],
             tag: "store"
         )
@@ -197,10 +197,10 @@ final class GeofenceChecksAndTripStopsTests: XCTestCase {
         XCTAssertNil(points[1]["id"], "a point without an id sends none")
     }
 
-    func testCheckGeofencesWithoutTagAndArgumentChecks() async throws {
+    func testCheckPointsWithoutTagAndArgumentChecks() async throws {
         let client = try makeClient()
         MockURLProtocol.respond(200, json: #"{ "results": [ { "latitude": 1, "longitude": 2, "geofences": [ { "id": "g" } ] } ] }"#)
-        let results = try await client.checkGeofences([CheckPoint(latitude: 1, longitude: 2)])
+        let results = try await client.checkPoints([CheckPoint(latitude: 1, longitude: 2)])
         XCTAssertTrue(results[0].inside, "inside falls back to having geofences when the API leaves it out")
         XCTAssertNil(MockURLProtocol.requests.first?.json?["tag"])
 
@@ -212,7 +212,7 @@ final class GeofenceChecksAndTripStopsTests: XCTestCase {
         ]
         for points in bad {
             do {
-                _ = try await client.checkGeofences(points)
+                _ = try await client.checkPoints(points)
                 XCTFail("expected an error for \(points.count) points")
             } catch {
                 assertMapSocketError(error, status: 0, code: "invalid_request")

@@ -368,7 +368,7 @@ public enum ElevationProfileSampling: Equatable, Sendable {
 }
 
 /// One sample along an elevation profile.
-public struct ElevationProfileSample: Codable, Equatable, Sendable {
+public struct ElevationProfilePoint: Codable, Equatable, Sendable {
     public let latitude: Double
     public let longitude: Double
     /// Meters along the line from its start.
@@ -389,7 +389,7 @@ public struct ElevationProfile: Codable, Equatable, Sendable {
     /// Rises of 2 m or more between counted samples, added up.
     public let ascent: Double?
     public let descent: Double?
-    public let elevations: [ElevationProfileSample]
+    public let elevations: [ElevationProfilePoint]
 
     enum CodingKeys: String, CodingKey {
         case units, length, minElevation, maxElevation, ascent, descent, elevations
@@ -403,11 +403,11 @@ public struct ElevationProfile: Codable, Equatable, Sendable {
         maxElevation = try c.decodeIfPresent(Double.self, forKey: .maxElevation)
         ascent = try c.decodeIfPresent(Double.self, forKey: .ascent)
         descent = try c.decodeIfPresent(Double.self, forKey: .descent)
-        elevations = try c.decodeIfPresent([ElevationProfileSample].self, forKey: .elevations) ?? []
+        elevations = try c.decodeIfPresent([ElevationProfilePoint].self, forKey: .elevations) ?? []
     }
 }
 
-/// A point for `checkGeofences`.
+/// A point for `checkPoints`.
 public struct CheckPoint: Codable, Equatable, Sendable {
     /// Yours, echoed back in the result (≤128 chars).
     public var id: String?
@@ -421,7 +421,7 @@ public struct CheckPoint: Codable, Equatable, Sendable {
     }
 }
 
-/// One point's result from `checkGeofences` (`POST /v1/geofences/check`), in input order.
+/// One point's result from `checkPoints` (`POST /v1/geofences/check`), in input order.
 public struct PointCheckResult: Codable, Equatable, Sendable {
     public let id: String?
     public let latitude: Double

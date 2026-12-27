@@ -6,7 +6,7 @@ Location tracking, geofence events, trips, places and elevation for iOS apps, on
 - Background tracking with battery-aware presets: `efficient`, `responsive`, `continuous`
 - Geofence, place, country/state and trip events, through a delegate or an `AsyncStream`
 - Offline queue (replayed in order), automatic retries, stationary detection, mock-location flag
-- `getContext`, `searchPlaces`, `getElevation`, `getElevationProfile`, `searchGeofences`, `checkGeofences`,
+- `getContext`, `searchPlaces`, `getElevation`, `getElevationProfile`, `searchGeofences`, `checkPoints`,
   `checkGeofence`, trips (with stops your backend sets)
 - iOS 15+, Swift 5.9, no dependencies
 
@@ -126,7 +126,7 @@ let nearby = try await MapSocket.searchGeofences(latitude: 38.7102, longitude: -
                                                  tags: ["store"], limit: 20)
 
 // Stateless checks: no user is updated and no events fire
-let results = try await MapSocket.checkGeofences([
+let results = try await MapSocket.checkPoints([
     CheckPoint(id: "order-1", latitude: 38.7102, longitude: -9.1404),
     CheckPoint(id: "order-2", latitude: 38.7369, longitude: -9.1427),
 ], tag: "zone")                                  // 1–1,000 points, results in input order

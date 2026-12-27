@@ -6,10 +6,10 @@
   (`POST /v1/elevation/profile`): elevation along a line of 2–1,000 coordinates or an encoded polyline, sampled by
   `ElevationProfileSampling` (`.samples(2–100)` or `.spacing(meters)`; default 100 samples). Returns
   `ElevationProfile` (`units`, `length`, `minElevation`, `maxElevation`, `ascent`, `descent`, and
-  `ElevationProfileSample`s with `distance` and `elevation`).
+  `ElevationProfilePoint`s with `distance` and `elevation`).
 - `searchGeofences(latitude:longitude:radius:tags:limit:)` (`GET /v1/search/geofences`): the project's geofences near
   a point, nearest first. `Geofence` gains `distance` (filled by this call), `externalProjectId` and `externalTaskId`.
-- `checkGeofences(_:tag:)` (`POST /v1/geofences/check`): which geofences contain each of 1–1,000 `CheckPoint`s, as
+- `checkPoints(_:tag:)` (`POST /v1/geofences/check`): which geofences contain each of 1–1,000 `CheckPoint`s, as
   `PointCheckResult`s in input order. `checkGeofence(tag:externalId:latitude:longitude:)`
   (`GET /v1/geofences/{tag}/{externalId}/check`): `GeofenceCheckResult` with `inside`, `distance` to the edge and the
   geofence. Both stateless; checked on the device first (counts, coordinates, id length) and retried like other calls.

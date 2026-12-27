@@ -138,7 +138,7 @@ final class APIClient {
         return response.geofences
     }
 
-    func checkGeofences(_ body: CheckPointsBody) async throws -> [PointCheckResult] {
+    func checkPoints(_ body: CheckPointsBody) async throws -> [PointCheckResult] {
         let response: PointCheckResponse = try await send(method: "POST", path: "/geofences/check", body: try encode(body))
         return response.results
     }
