@@ -113,6 +113,44 @@ final class APIClient {
         ])
     }
 
+    func elevationProfile(_ body: ElevationProfileBody) async throws -> ElevationProfile {
+        try await send(method: "POST", path: "/elevation/profile", body: try encode(body))
+    }
+
+    func searchGeofences(
+        latitude: Double,
+        longitude: Double,
+        radius: Double?,
+        tags: [String]?,
+        limit: Int?
+    ) async throws -> [Geofence] {
+        var query = [URLQueryItem(name: "near", value: Self.pair(latitude, longitude))]
+        if let radius = radius {
+            query.append(URLQueryItem(name: "radius", value: Self.number(radius)))
+        }
+        if let tags = tags, !tags.isEmpty {
+            query.append(URLQueryItem(name: "tags", value: tags.joined(separator: ",")))
+        }
+        if let limit = limit {
+            query.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+        let response: GeofencesResponse = try await send(method: "GET", path: "/search/geofences", query: query)
+        return response.geofences
+    }
+
+    func checkGeofences(_ body: CheckPointsBody) async throws -> [PointCheckResult] {
+        let response: PointCheckResponse = try await send(method: "POST", path: "/geofences/check", body: try encode(body))
+        return response.results
+    }
+
+    func checkGeofence(tag: String, externalId: String, latitude: Double, longitude: Double) async throws -> GeofenceCheckResult {
+        try await send(
+            method: "GET",
+            path: "/geofences/" + Self.pathSegment(tag) + "/" + Self.pathSegment(externalId) + "/check",
+            query: [URLQueryItem(name: "coordinates", value: Self.pair(latitude, longitude))]
+        )
+    }
+
     func createTrip(_ body: CreateTripBody) async throws -> TripResult {
         try await send(method: "POST", path: "/trips", body: try encode(body))
     }
@@ -287,6 +325,48 @@ struct UpdateTripBody: Encodable, Equatable {
         scheduledArrivalAt = update.scheduledArrivalAt.map(ISO8601.string(from:))
         metadata = update.metadata
     }
+}
+
+/// `POST /v1/elevation/profile` body: `line` (GeoJSON LineString) or `polyline`, never both.
+struct ElevationProfileBody: Encodable, Equatable {
+    struct LineString: Encodable, Equatable {
+        let type = "LineString"
+        /// `[longitude, latitude]` positions.
+        let coordinates: [[Double]]
+
+        enum CodingKeys: String, CodingKey { case type, coordinates }
+    }
+
+    let line: LineString?
+    let polyline: String?
+    let precision: Int?
+    let samples: Int?
+    let spacing: Double?
+    let units: String
+
+    init(line: [Coordinate]?, polyline: String?, precision: Int?, sampling: ElevationProfileSampling?, units: ElevationUnits) {
+        self.line = line.map { LineString(coordinates: $0.map { [$0.longitude, $0.latitude] }) }
+        self.polyline = polyline
+        self.precision = precision
+        switch sampling {
+        case .samples(let n)?:
+            samples = n
+            spacing = nil
+        case .spacing(let m)?:
+            samples = nil
+            spacing = m
+        case nil:
+            samples = nil
+            spacing = nil
+        }
+        self.units = units.rawValue
+    }
+}
+
+/// `POST /v1/geofences/check` body.
+struct CheckPointsBody: Encodable, Equatable {
+    let points: [CheckPoint]
+    let tag: String?
 }
 
 /// Console logging gated by `LogLevel`.

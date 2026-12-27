@@ -240,9 +240,10 @@ final class RequestBuildingTests: XCTestCase {
             .enteredGeofence, .exitedGeofence, .dwelledInGeofence, .enteredPlace, .exitedPlace,
             .enteredRegionCountry, .exitedRegionCountry, .enteredRegionState, .exitedRegionState,
             .enteredBeacon, .exitedBeacon, .startedTrip, .updatedTrip, .approachingTripDestination,
-            .arrivedAtTripDestination, .arrivedAtWrongTripDestination, .stoppedTrip,
+            .arrivedAtTripDestination, .arrivedAtWrongTripDestination, .approachingTripStop, .arrivedAtTripStop,
+            .stoppedTrip,
         ]
-        XCTAssertEqual(Set(all.map(\.rawValue)).count, 17)
+        XCTAssertEqual(Set(all.map(\.rawValue)).count, 19)
         for t in all {
             XCTAssertEqual(EventType(rawValue: t.rawValue), t)
             XCTAssertTrue(t.rawValue.hasPrefix("user."))

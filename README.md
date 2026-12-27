@@ -6,7 +6,8 @@ Location tracking, geofence events, trips, places and elevation for iOS apps, on
 - Background tracking with battery-aware presets: `efficient`, `responsive`, `continuous`
 - Geofence, place, country/state and trip events, through a delegate or an `AsyncStream`
 - Offline queue (replayed in order), automatic retries, stationary detection, mock-location flag
-- `getContext`, `searchPlaces`, `getElevation`, trips
+- `getContext`, `searchPlaces`, `getElevation`, `getElevationProfile`, `searchGeofences`, `checkGeofences`,
+  `checkGeofence`, trips (with stops your backend sets)
 - iOS 15+, Swift 5.9, no dependencies
 
 ## Install
@@ -104,13 +105,34 @@ final class Listener: MapSocketDelegate {
 MapSocket.delegate = listener
 ```
 
-### Context, places, elevation, trips
+### Context, places, elevation, geofences, trips
 
 ```swift
 let context = try await MapSocket.getContext(latitude: 38.7101, longitude: -9.1405)
 let cafes = try await MapSocket.searchPlaces(latitude: 51.5072, longitude: -0.1276, radius: 500, limit: 10,
                                              categories: ["cafe"])
 let heights = try await MapSocket.getElevation([Coordinate(latitude: 27.9881, longitude: 86.925)], units: .meters)
+
+// Elevation along a line: 2–1,000 points (or an encoded polyline), at most 100 samples
+let profile = try await MapSocket.getElevationProfile(
+    [Coordinate(latitude: 46.5197, longitude: 6.6323), Coordinate(latitude: 46.0207, longitude: 7.7491)],
+    sampling: .samples(50)                       // or .spacing(250) meters; default 100 samples
+)
+print(profile.length ?? 0, profile.ascent ?? 0, profile.elevations.map(\.elevation))
+let fromPolyline = try await MapSocket.getElevationProfile(polyline: "_p~iF~ps|U_ulLnnqC", precision: 5)
+
+// The project's geofences near a point, nearest first, each with `distance` to its edge (0 inside)
+let nearby = try await MapSocket.searchGeofences(latitude: 38.7102, longitude: -9.1404, radius: 2000,
+                                                 tags: ["store"], limit: 20)
+
+// Stateless checks: no user is updated and no events fire
+let results = try await MapSocket.checkGeofences([
+    CheckPoint(id: "order-1", latitude: 38.7102, longitude: -9.1404),
+    CheckPoint(id: "order-2", latitude: 38.7369, longitude: -9.1427),
+], tag: "zone")                                  // 1–1,000 points, results in input order
+let check = try await MapSocket.checkGeofence(tag: "store", externalId: "lisbon-chiado",
+                                              latitude: 38.7102, longitude: -9.1404)
+print(check.inside, check.distance ?? 0)         // meters to the edge; a 404 not_found if there's no such geofence
 
 let trip = try await MapSocket.startTrip(TripOptions(
     externalId: "order-5521",
@@ -121,6 +143,35 @@ let trip = try await MapSocket.startTrip(TripOptions(
 // Keep tracking on: each location updates the ETA; arrival events come through MapSocket.events.
 _ = try await MapSocket.completeTrip()      // or cancelTrip(), or updateTrip(TripUpdate(status: .arrived))
 ```
+
+#### Trips with stops
+
+Your backend can create a trip with up to 25 stops (geofences or points), and link a trip to your own project and
+task ids (`externalProjectId`, `externalTaskId`). Both need a secret key, so the SDK has no inputs for them:
+`TripOptions` can't carry `stops` or external ids, and must not, since secret keys never ship in apps. Create those
+trips on your server; the app then just keeps tracking and reads their progress:
+
+```swift
+let result = try await MapSocket.trackOnce()
+if let trip = result.user?.trip, let stops = trip.stops {        // the user's active trip, if any
+    print("Stop \((trip.currentStopIndex ?? stops.count) + 1) of \(stops.count)", trip.currentStop?.eta?.duration ?? 0)
+}
+for event in result.events where event.type == .arrivedAtTripStop {
+    print("Arrived at stop", event.tripStop?.stopIndex ?? 0, event.tripStop?.stop.externalId ?? "")
+}
+```
+
+- `Trip.stops` (`TripStop`: `index`, `externalId`, `geofenceTag`, `geofenceExternalId`, `location`, `radius`,
+  `status` / `stopStatus`, `approachingAt`, `arrivedAt`, `skippedAt`, `eta`), `Trip.currentStopIndex`,
+  `Trip.currentStop`, `Trip.externalProjectId`, `Trip.externalTaskId`. All nil for a single-destination trip, and
+  when the API doesn't send them. A publishable key sees stops without their `metadata`.
+- `TrackedUser.trip`: the user's active trip (started, approaching or arrived), on every track response.
+- Events `.approachingTripStop` and `.arrivedAtTripStop`; `GeoEvent.tripStop` reads their `data` (`stopIndex`,
+  `stopCount`, `stop`), and that of the `user.updated_trip` a skipped stop sends. `GeoEvent.data` has it raw.
+- With the SDK's key, the API answers `403 secret_key_required` to `startTrip` with the `externalId` of a trip that
+  has stops or is linked to a task, and to `updateTrip(TripUpdate(status: .arrived))` on a trip with stops (it would
+  skip the stops still ahead). Changing the destination of a trip with stops is a `400`. Completing and canceling work as
+  usual.
 
 Completion-handler variants exist for `trackOnce(completion:)` and `requestPermissions(background:completion:)`
 (called on the main thread).
