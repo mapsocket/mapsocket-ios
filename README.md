@@ -16,13 +16,13 @@ Location tracking, geofence events, trips, places and elevation for iOS apps, on
 `https://github.com/mapsocket/mapsocket-ios`, then add the `MapSocket` library. Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/mapsocket/mapsocket-ios", from: "0.1.2")
+.package(url: "https://github.com/mapsocket/mapsocket-ios", from: "0.2.0")
 ```
 
 **CocoaPods.**
 
 ```ruby
-pod 'MapSocket', :git => 'https://github.com/mapsocket/mapsocket-ios.git', :tag => '0.1.2'
+pod 'MapSocket', :git => 'https://github.com/mapsocket/mapsocket-ios.git', :tag => '0.2.0'
 ```
 
 (Nothing is published to a registry yet.)

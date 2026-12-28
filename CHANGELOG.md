@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-28
 
 - `getElevationProfile(_:sampling:units:)` and `getElevationProfile(polyline:precision:sampling:units:)`
   (`POST /v1/elevation/profile`): elevation along a line of 2–1,000 coordinates or an encoded polyline, sampled by
