@@ -442,6 +442,99 @@ public final class MapSocketClient {
         return try await api.elevation(points: points, units: units)
     }
 
+    /// An elevation profile along a line of 2–1,000 points (`POST /v1/elevation/profile`): `sampling` (default 100
+    /// evenly spaced samples) gives at most 100 samples, each with its distance along the line and elevation, plus the
+    /// length, min/max, ascent and descent. One API call whatever the line's length.
+    /// - Throws: `invalid_request` before any network call for fewer than 2 or more than 1,000 points, a coordinate
+    ///   out of range, or sampling outside the API's limits.
+    public func getElevationProfile(
+        _ line: [Coordinate],
+        sampling: ElevationProfileSampling? = nil,
+        units: ElevationUnits = .meters
+    ) async throws -> ElevationProfile {
+        guard line.count >= 2, line.count <= 1000 else {
+            throw MapSocketError(status: 0, code: MapSocketError.Code.invalidRequest, message: "getElevationProfile takes 2–1,000 points.")
+        }
+        for p in line {
+            try validate(latitude: p.latitude, longitude: p.longitude)
+        }
+        try validate(sampling)
+        return try await api.elevationProfile(ElevationProfileBody(line: line, polyline: nil, precision: nil, sampling: sampling, units: units))
+    }
+
+    /// The same profile for an encoded polyline (Google's encoding, 2–1,000 points, ≤20,000 characters). `precision`
+    /// is the decimal places it was encoded with: 5 (the API's default) or 6.
+    public func getElevationProfile(
+        polyline: String,
+        precision: Int? = nil,
+        sampling: ElevationProfileSampling? = nil,
+        units: ElevationUnits = .meters
+    ) async throws -> ElevationProfile {
+        guard !polyline.isEmpty, polyline.count <= 20_000 else {
+            throw MapSocketError(status: 0, code: MapSocketError.Code.invalidRequest, message: "polyline must be 1–20,000 characters.")
+        }
+        if let p = precision, p != 5, p != 6 {
+            throw MapSocketError(status: 0, code: MapSocketError.Code.invalidRequest, message: "precision must be 5 or 6.")
+        }
+        try validate(sampling)
+        return try await api.elevationProfile(ElevationProfileBody(line: nil, polyline: polyline, precision: precision, sampling: sampling, units: units))
+    }
+
+    private func validate(_ sampling: ElevationProfileSampling?) throws {
+        switch sampling {
+        case .samples(let n)? where n < 2 || n > 100:
+            throw MapSocketError(status: 0, code: MapSocketError.Code.invalidRequest, message: "samples must be 2–100.")
+        case .spacing(let m)? where !m.isFinite || m < 1:
+            throw MapSocketError(status: 0, code: MapSocketError.Code.invalidRequest, message: "spacing must be at least 1 meter.")
+        default:
+            return
+        }
+    }
+
+    // MARK: Geofence search and checks
+
+    /// The project's enabled geofences near a point, nearest first (`GET /v1/search/geofences`), each with its
+    /// `distance` in meters to the edge. `radius` meters (default 1000, max 50,000), `limit` default 50 (max 100),
+    /// `tags` to keep only those tags. Stateless: no user is updated and no events fire.
+    public func searchGeofences(
+        latitude: Double,
+        longitude: Double,
+        radius: Double? = nil,
+        tags: [String]? = nil,
+        limit: Int? = nil
+    ) async throws -> [Geofence] {
+        try validate(latitude: latitude, longitude: longitude)
+        return try await api.searchGeofences(latitude: latitude, longitude: longitude, radius: radius, tags: tags, limit: limit)
+    }
+
+    /// Which enabled, live geofences contain each of 1–1,000 points (`POST /v1/geofences/check`), in input order.
+    /// `tag` keeps only geofences with that tag. Stateless: no user is updated and no events fire.
+    /// - Throws: `invalid_request` before any network call for no points, more than 1,000, a coordinate out of range or
+    ///   an `id` over 128 characters.
+    public func checkPoints(_ points: [CheckPoint], tag: String? = nil) async throws -> [PointCheckResult] {
+        guard !points.isEmpty, points.count <= 1000 else {
+            throw MapSocketError(status: 0, code: MapSocketError.Code.invalidRequest, message: "checkPoints takes 1–1,000 points.")
+        }
+        for p in points {
+            try validate(latitude: p.latitude, longitude: p.longitude)
+            if let id = p.id, id.count > 128 {
+                throw MapSocketError(status: 0, code: MapSocketError.Code.invalidRequest, message: "A point id must be at most 128 characters.")
+            }
+        }
+        return try await api.checkPoints(CheckPointsBody(points: points, tag: tag))
+    }
+
+    /// Whether a point is inside one geofence, and how far it is from its edge
+    /// (`GET /v1/geofences/{tag}/{externalId}/check`). Checks the geofence even when it's disabled. Stateless.
+    /// - Throws: `404 not_found` when the project has no such geofence.
+    public func checkGeofence(tag: String, externalId: String, latitude: Double, longitude: Double) async throws -> GeofenceCheckResult {
+        guard !tag.isEmpty, !externalId.isEmpty else {
+            throw MapSocketError(status: 0, code: MapSocketError.Code.invalidRequest, message: "tag and externalId are required.")
+        }
+        try validate(latitude: latitude, longitude: longitude)
+        return try await api.checkGeofence(tag: tag, externalId: externalId, latitude: latitude, longitude: longitude)
+    }
+
     private func validate(latitude: Double, longitude: Double) throws {
         guard latitude.isFinite, longitude.isFinite, abs(latitude) <= 90, abs(longitude) <= 180 else {
             throw MapSocketError(status: 0, code: MapSocketError.Code.invalidRequest, message: "Coordinates out of range.")

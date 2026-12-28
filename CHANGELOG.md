@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- `getElevationProfile(_:sampling:units:)` and `getElevationProfile(polyline:precision:sampling:units:)`
+  (`POST /v1/elevation/profile`): elevation along a line of 2–1,000 coordinates or an encoded polyline, sampled by
+  `ElevationProfileSampling` (`.samples(2–100)` or `.spacing(meters)`; default 100 samples). Returns
+  `ElevationProfile` (`units`, `length`, `minElevation`, `maxElevation`, `ascent`, `descent`, and
+  `ElevationProfilePoint`s with `distance` and `elevation`).
+- `searchGeofences(latitude:longitude:radius:tags:limit:)` (`GET /v1/search/geofences`): the project's geofences near
+  a point, nearest first. `Geofence` gains `distance` (filled by this call), `externalProjectId` and `externalTaskId`.
+- `checkPoints(_:tag:)` (`POST /v1/geofences/check`): which geofences contain each of 1–1,000 `CheckPoint`s, as
+  `PointCheckResult`s in input order. `checkGeofence(tag:externalId:latitude:longitude:)`
+  (`GET /v1/geofences/{tag}/{externalId}/check`): `GeofenceCheckResult` with `inside`, `distance` to the edge and the
+  geofence. Both stateless; checked on the device first (counts, coordinates, id length) and retried like other calls.
+  `GeofenceRef` gains `externalProjectId` and `externalTaskId`.
+- Trips with stops: `Trip.stops` (`TripStop`, `TripStopStatus`), `Trip.currentStopIndex`, `Trip.currentStop`,
+  `Trip.externalProjectId`, `Trip.externalTaskId`; `TrackedUser.trip` (the user's active trip on track responses);
+  `GeoEvent.data` and `GeoEvent.tripStop` (`TripStopEventData`); event types `.approachingTripStop` and
+  `.arrivedAtTripStop`. All new fields are optional, so responses from an API that leaves them out still decode.
+  A switch over `EventType` without a `default` needs the two new cases.
+- Creating a trip with stops or external ids needs a secret key, so `TripOptions` has no inputs for them; create
+  those trips from your backend. The README lists the `403 secret_key_required` cases an app can meet.
+
 ## 0.1.2 — 2026-12-24
 
 - Track calls now send `speed` (m/s) and `course` (degrees) from the fix, left out when CoreLocation reports them as

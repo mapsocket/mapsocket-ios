@@ -51,6 +51,8 @@ public enum EventType: Equatable, Hashable, Codable, CustomStringConvertible, Se
     case approachingTripDestination
     case arrivedAtTripDestination
     case arrivedAtWrongTripDestination
+    case approachingTripStop
+    case arrivedAtTripStop
     case stoppedTrip
     case unknown(String)
 
@@ -72,6 +74,8 @@ public enum EventType: Equatable, Hashable, Codable, CustomStringConvertible, Se
         case "user.approaching_trip_destination": self = .approachingTripDestination
         case "user.arrived_at_trip_destination": self = .arrivedAtTripDestination
         case "user.arrived_at_wrong_trip_destination": self = .arrivedAtWrongTripDestination
+        case "user.approaching_trip_stop": self = .approachingTripStop
+        case "user.arrived_at_trip_stop": self = .arrivedAtTripStop
         case "user.stopped_trip": self = .stoppedTrip
         default: self = .unknown(rawValue)
         }
@@ -96,6 +100,8 @@ public enum EventType: Equatable, Hashable, Codable, CustomStringConvertible, Se
         case .approachingTripDestination: return "user.approaching_trip_destination"
         case .arrivedAtTripDestination: return "user.arrived_at_trip_destination"
         case .arrivedAtWrongTripDestination: return "user.arrived_at_wrong_trip_destination"
+        case .approachingTripStop: return "user.approaching_trip_stop"
+        case .arrivedAtTripStop: return "user.arrived_at_trip_stop"
         case .stoppedTrip: return "user.stopped_trip"
         case .unknown(let raw): return raw
         }
@@ -120,12 +126,16 @@ public struct Chain: Codable, Equatable, Hashable, Sendable {
     public let name: String?
 }
 
-/// A geofence as embedded in events and users.
+/// A geofence as embedded in events, users and geofence checks.
 public struct GeofenceRef: Codable, Equatable, Sendable {
     public let id: String
     public let tag: String?
     public let externalId: String?
+    /// Your project and task ids; only there when the geofence has them.
+    public let externalProjectId: String?
+    public let externalTaskId: String?
     public let description: String?
+    /// Not in geofence check results.
     public let metadata: [String: JSONValue]?
 }
 
@@ -136,6 +146,9 @@ public struct Geofence: Codable, Equatable, Sendable {
     public let type: String?
     public let tag: String?
     public let externalId: String?
+    /// Your project and task ids, or nil.
+    public let externalProjectId: String?
+    public let externalTaskId: String?
     public let description: String?
     public let metadata: [String: JSONValue]?
     /// GeoJSON: a Point center for circles, a Polygon or MultiPolygon otherwise.
@@ -158,6 +171,8 @@ public struct Geofence: Codable, Equatable, Sendable {
     public let deleteAfter: String?
     public let createdAt: String?
     public let updatedAt: String?
+    /// `searchGeofences` only: meters from `near` to the geofence's edge (0 inside).
+    public let distance: Double?
 }
 
 /// A place as embedded in track results, users and events.
@@ -204,6 +219,25 @@ public struct GeoEvent: Codable, Equatable, Sendable {
     public let createdAt: String?
     /// When the server received it.
     public let actualCreatedAt: String?
+    /// Extra data for some event types, e.g. `stopIndex`, `stopCount` and `stop` on trip stop events (see
+    /// ``tripStop``). Free-form.
+    public let data: JSONValue?
+
+    /// `data` of `user.approaching_trip_stop` and `user.arrived_at_trip_stop`, and of the `user.updated_trip` a
+    /// skipped stop sends; nil for other events.
+    public var tripStop: TripStopEventData? {
+        guard let data = data, data.objectValue?["stop"] != nil,
+              let encoded = try? JSONEncoder().encode(data) else { return nil }
+        return try? JSONDecoder().decode(TripStopEventData.self, from: encoded)
+    }
+}
+
+/// ``GeoEvent/tripStop``: which stop a trip stop event is about.
+public struct TripStopEventData: Codable, Equatable, Sendable {
+    /// From 0.
+    public let stopIndex: Int?
+    public let stopCount: Int?
+    public let stop: TripStop
 }
 
 /// The tracked user after a location.
@@ -219,6 +253,9 @@ public struct TrackedUser: Codable, Equatable, Sendable {
     public let place: PlaceRef?
     public let country: Region?
     public let state: Region?
+    /// The user's active trip (started, approaching or arrived), or nil. With the SDK's publishable key its stops
+    /// have no `metadata`.
+    public let trip: Trip?
     public let metadata: [String: JSONValue]?
     public let lastSeenAt: String?
     public let updatedAt: String?
@@ -322,6 +359,108 @@ public struct ElevationResult: Codable, Equatable, Sendable {
     public let elevations: [Elevation]
 }
 
+/// How `getElevationProfile` samples the line. Without one, the API takes 100 evenly spaced samples.
+public enum ElevationProfileSampling: Equatable, Sendable {
+    /// This many evenly spaced samples, 2–100.
+    case samples(Int)
+    /// One sample every this many meters (at least 1), plus one at the end; at most 100 samples that way.
+    case spacing(Double)
+}
+
+/// One sample along an elevation profile.
+public struct ElevationProfilePoint: Codable, Equatable, Sendable {
+    public let latitude: Double
+    public let longitude: Double
+    /// Meters along the line from its start.
+    public let distance: Double?
+    /// Nil where there's no data.
+    public let elevation: Double?
+}
+
+/// `POST /v1/elevation/profile` response.
+public struct ElevationProfile: Codable, Equatable, Sendable {
+    /// `m` or `ft`: elevations, min/max, ascent and descent. Distances are always meters.
+    public let units: String
+    /// The line's length, meters.
+    public let length: Double?
+    /// The four totals skip samples without data, and are nil when no sample has any.
+    public let minElevation: Double?
+    public let maxElevation: Double?
+    /// Rises of 2 m or more between counted samples, added up.
+    public let ascent: Double?
+    public let descent: Double?
+    public let elevations: [ElevationProfilePoint]
+
+    enum CodingKeys: String, CodingKey {
+        case units, length, minElevation, maxElevation, ascent, descent, elevations
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        units = try c.decodeIfPresent(String.self, forKey: .units) ?? "m"
+        length = try c.decodeIfPresent(Double.self, forKey: .length)
+        minElevation = try c.decodeIfPresent(Double.self, forKey: .minElevation)
+        maxElevation = try c.decodeIfPresent(Double.self, forKey: .maxElevation)
+        ascent = try c.decodeIfPresent(Double.self, forKey: .ascent)
+        descent = try c.decodeIfPresent(Double.self, forKey: .descent)
+        elevations = try c.decodeIfPresent([ElevationProfilePoint].self, forKey: .elevations) ?? []
+    }
+}
+
+/// A point for `checkPoints`.
+public struct CheckPoint: Codable, Equatable, Sendable {
+    /// Yours, echoed back in the result (≤128 chars).
+    public var id: String?
+    public var latitude: Double
+    public var longitude: Double
+
+    public init(id: String? = nil, latitude: Double, longitude: Double) {
+        self.id = id
+        self.latitude = latitude
+        self.longitude = longitude
+    }
+}
+
+/// One point's result from `checkPoints` (`POST /v1/geofences/check`), in input order.
+public struct PointCheckResult: Codable, Equatable, Sendable {
+    public let id: String?
+    public let latitude: Double
+    public let longitude: Double
+    public let inside: Bool
+    /// The enabled, live geofences that contain the point.
+    public let geofences: [GeofenceRef]
+
+    enum CodingKeys: String, CodingKey {
+        case id, latitude, longitude, inside, geofences
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id)
+        latitude = try c.decode(Double.self, forKey: .latitude)
+        longitude = try c.decode(Double.self, forKey: .longitude)
+        geofences = try c.decodeIfPresent([GeofenceRef].self, forKey: .geofences) ?? []
+        inside = try c.decodeIfPresent(Bool.self, forKey: .inside) ?? !geofences.isEmpty
+    }
+}
+
+struct PointCheckResponse: Decodable {
+    let results: [PointCheckResult]
+}
+
+/// `checkGeofence` (`GET /v1/geofences/{tag}/{externalId}/check`) response.
+public struct GeofenceCheckResult: Codable, Equatable, Sendable {
+    public let inside: Bool
+    /// Meters to the geofence's edge; 0 inside.
+    public let distance: Double?
+    /// `id`, `tag`, `externalId`, `description`, and `externalProjectId` / `externalTaskId` when it has them.
+    public let geofence: GeofenceRef?
+}
+
+struct GeofencesResponse: Decodable {
+    let geofences: [Geofence]
+}
+
 /// Travel modes for trips.
 public enum TripMode: String, Codable, Sendable {
     case foot, bike, car, truck, motorbike
@@ -349,11 +488,43 @@ public struct TripDelay: Codable, Equatable, Sendable {
     public let delayed: Bool?
 }
 
+/// Trip stop statuses.
+public enum TripStopStatus: String, Codable, Sendable {
+    case pending, approaching, arrived, skipped
+}
+
+/// One of a trip's stops. Stops are set by your backend with its secret key; the app only reads them.
+public struct TripStop: Codable, Equatable, Sendable {
+    /// From 0.
+    public let index: Int
+    /// Yours, or nil.
+    public let externalId: String?
+    /// Geofence stops; nil for a point.
+    public let geofenceTag: String?
+    public let geofenceExternalId: String?
+    /// Where the stop is: the point given, a circle geofence's center, or a point on another geofence.
+    public let location: GeoPoint?
+    /// Point stops: meters from the point that count as there. Nil for geofence stops.
+    public let radius: Double?
+    /// See ``TripStopStatus``; kept as a string so new statuses never break decoding.
+    public let status: String
+    public let approachingAt: String?
+    public let arrivedAt: String?
+    public let skippedAt: String?
+    /// The current stop only: the ETA from the user's last location.
+    public let eta: TripETA?
+
+    public var stopStatus: TripStopStatus? { TripStopStatus(rawValue: status) }
+}
+
 /// A trip.
 public struct Trip: Codable, Equatable, Sendable {
     public let id: String
     public let externalId: String
     public let userId: String
+    /// Your project and task ids, or nil. Set by your backend (secret key); the app can't set them.
+    public let externalProjectId: String?
+    public let externalTaskId: String?
     public let mode: String?
     /// See ``TripStatus``; kept as a string so new statuses never break decoding.
     public let status: String
@@ -369,8 +540,20 @@ public struct Trip: Codable, Equatable, Sendable {
     public let approachingAt: String?
     public let arrivedAt: String?
     public let endedAt: String?
+    /// Trips with stops only (nil for a single-destination trip). The last stop is the destination: the trip's
+    /// destination fields, `status`, `eta` and `delay` are about it. Stops are set by your backend (secret key).
+    public let stops: [TripStop]?
+    /// Trips with stops: the first stop still pending or approaching; nil once every stop is done, and for a
+    /// single-destination trip.
+    public let currentStopIndex: Int?
 
     public var tripStatus: TripStatus? { TripStatus(rawValue: status) }
+
+    /// The stop at ``currentStopIndex``, if any.
+    public var currentStop: TripStop? {
+        guard let i = currentStopIndex, let stops = stops, stops.indices.contains(i) else { return nil }
+        return stops[i]
+    }
 }
 
 /// `POST /v1/trips` and `PATCH /v1/trips/{id}` response.

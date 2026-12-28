@@ -203,6 +203,52 @@ public enum MapSocket {
         try await requireClient().getElevation(points, units: units)
     }
 
+    /// An elevation profile along a line of 2–1,000 points (`POST /v1/elevation/profile`), sampled by `sampling`
+    /// (default 100 evenly spaced samples, at most 100).
+    public static func getElevationProfile(
+        _ line: [Coordinate],
+        sampling: ElevationProfileSampling? = nil,
+        units: ElevationUnits = .meters
+    ) async throws -> ElevationProfile {
+        try await requireClient().getElevationProfile(line, sampling: sampling, units: units)
+    }
+
+    /// An elevation profile along an encoded polyline (`precision` 5, the default, or 6).
+    public static func getElevationProfile(
+        polyline: String,
+        precision: Int? = nil,
+        sampling: ElevationProfileSampling? = nil,
+        units: ElevationUnits = .meters
+    ) async throws -> ElevationProfile {
+        try await requireClient().getElevationProfile(polyline: polyline, precision: precision, sampling: sampling, units: units)
+    }
+
+    // MARK: Geofence search and checks
+
+    /// The project's geofences near a point, nearest first, with `distance` (`GET /v1/search/geofences`). `radius`
+    /// meters (default 1000, max 50,000), `limit` default 50 (max 100). Stateless.
+    public static func searchGeofences(
+        latitude: Double,
+        longitude: Double,
+        radius: Double? = nil,
+        tags: [String]? = nil,
+        limit: Int? = nil
+    ) async throws -> [Geofence] {
+        try await requireClient().searchGeofences(latitude: latitude, longitude: longitude, radius: radius, tags: tags, limit: limit)
+    }
+
+    /// Which geofences contain each of 1–1,000 points (`POST /v1/geofences/check`), in input order. Stateless: no
+    /// user is updated and no events fire.
+    public static func checkPoints(_ points: [CheckPoint], tag: String? = nil) async throws -> [PointCheckResult] {
+        try await requireClient().checkPoints(points, tag: tag)
+    }
+
+    /// Whether a point is inside one geofence, and its distance to the edge
+    /// (`GET /v1/geofences/{tag}/{externalId}/check`). Stateless.
+    public static func checkGeofence(tag: String, externalId: String, latitude: Double, longitude: Double) async throws -> GeofenceCheckResult {
+        try await requireClient().checkGeofence(tag: tag, externalId: externalId, latitude: latitude, longitude: longitude)
+    }
+
     // MARK: Trips
 
     /// Starts a trip for the current user and remembers it as the active trip.
