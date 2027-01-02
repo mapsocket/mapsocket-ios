@@ -25,7 +25,7 @@ final class MapSocketFacadeTests: XCTestCase {
     }
 
     func testVersion() {
-        XCTAssertEqual(MapSocketVersion.userAgent, "mapsocket-ios/0.2.0")
+        XCTAssertEqual(MapSocketVersion.userAgent, "mapsocket-ios/0.3.0")
     }
 }
 

@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'MapSocket'
-  s.version          = '0.2.0'
+  s.version          = '0.3.0'
   s.summary          = 'MapSocket iOS SDK: location tracking, geofence events, trips, places and elevation.'
   s.description      = <<-DESC
     Tracks the device's location in the background with battery-aware presets (efficient, responsive, continuous),
@@ -10,7 +10,7 @@ Pod::Spec.new do |s|
   s.homepage         = 'https://mapsocket.com/docs/api/'
   s.license          = { :type => 'MIT', :file => 'LICENSE' }
   s.author           = { 'MapSocket' => 'hello@mapsocket.com' }
-  s.source           = { :git => 'https://github.com/mapsocket/mapsocket-ios.git', :tag => s.version.to_s }
+  s.source           = { :git => 'https://github.com/mapsocket/mapsocket-ios.git', :tag => "v#{s.version}" }
 
   s.ios.deployment_target = '15.0'
   s.swift_versions   = ['5.9']
