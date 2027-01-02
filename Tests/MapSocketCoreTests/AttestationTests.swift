@@ -56,6 +56,23 @@ final class FakeAppAttest: AppAttestProvider {
     }
 }
 
+/// A key store whose reads or writes fail on demand, like a locked Keychain.
+final class ScriptedKeyStore: AttestationKeyStore {
+    var key: AttestationKey?
+    var loadError: Error?
+    var saveError: Error?
+
+    func loadKey() throws -> AttestationKey? {
+        if let e = loadError { throw e }
+        return key
+    }
+
+    func saveKey(_ key: AttestationKey?) throws {
+        if let e = saveError { throw e }
+        self.key = key
+    }
+}
+
 /// Suspends callers until `open()`.
 final class Gate {
     private let lock = NSLock()
@@ -440,14 +457,122 @@ final class AttestationTests: XCTestCase {
         XCTAssertEqual(MockURLProtocol.requests(path: attestPath).count, 2)
     }
 
-    func testAppleFailureBacksOff() async throws {
+    func testAppleServerUnavailableBacksOffAndKeepsTheKey() async throws {
         let a = try attestor()
-        fake.attestErrors = [.failed("serverUnavailable")]
+        fake.attestErrors = [.serverUnavailable]
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .backedOff("app_attest_unavailable", 3600))
+        XCTAssertTrue(MockURLProtocol.requests(path: attestPath).isEmpty)
+        XCTAssertEqual(keys.loadKey(), AttestationKey(keyId: "k1", attested: false), "kept for the next attempt")
+    }
+
+    func testOtherAppleFailuresDiscardTheKey() async throws {
+        keys.saveKey(AttestationKey(keyId: "k0", attested: true))
+        let a = try attestor()
+        fake.assertionErrors = [.failed("DCError 0: unknownSystemFailure")]
         MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
         let outcome = await a.attempt()
         XCTAssertEqual(outcome, .backedOff("app_attest_failed", 3600))
+        XCTAssertNil(keys.loadKey(), "Apple's guidance: start again with a new key")
+
+        // The next attempt makes and attests a new key.
+        clock.advance(3600)
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce2))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        let second = await a.attempt()
+        XCTAssertEqual(second, .verdict(.passed))
+        XCTAssertEqual(fake.calls, ["generateAssertion:k0", "generateKey", "attestKey:k1"])
+        XCTAssertEqual(keys.loadKey(), AttestationKey(keyId: "k1", attested: true))
+    }
+
+    // MARK: Key store errors
+
+    func testUnreadableKeyStoreNeverMakesANewKey() async throws {
+        let locked = ScriptedKeyStore()
+        locked.loadError = AttestationKeyStoreError.unavailable(-25308) // errSecInteractionNotAllowed
+        let c = try makeClient(store: store, clock: clock, attestation: true, appAttest: fake, keyStore: locked)
+        let a = try XCTUnwrap(c.attestor)
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .backedOff("key_store_unavailable", 3600))
+        XCTAssertTrue(fake.calls.isEmpty, "no key generated or attested while the store can't be read")
         XCTAssertTrue(MockURLProtocol.requests(path: attestPath).isEmpty)
-        XCTAssertEqual(keys.loadKey(), AttestationKey(keyId: "k1", attested: false), "kept for the next attempt")
+    }
+
+    func testAKeyThatCannotBeSavedIsNotAttested() async throws {
+        let full = ScriptedKeyStore()
+        full.saveError = AttestationKeyStoreError.unavailable(-34018)
+        let c = try makeClient(store: store, clock: clock, attestation: true, appAttest: fake, keyStore: full)
+        let a = try XCTUnwrap(c.attestor)
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .backedOff("key_store_unavailable", 3600))
+        XCTAssertEqual(fake.calls, ["generateKey"], "never attested")
+        XCTAssertTrue(MockURLProtocol.requests(path: attestPath).isEmpty)
+    }
+
+    // MARK: Cancellation and re-initialize
+
+    func testACancelledAttemptIsNotAFailure() async throws {
+        let gate = Gate()
+        fake.gate = gate
+        fake.attestErrors = [.failed("cancelled underneath")]
+        let c = try client()
+        let a = try XCTUnwrap(c.attestor)
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        c.attestIfDue()
+        try await waitUntilParkedInAppAttest()
+        c.suspend()
+        gate.open()
+        let outcome = await a.waitUntilIdle()
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(a.currentSchedule, AttestationSchedule(), "no failure counted, no backoff")
+        XCTAssertNil(store.data(forKey: StoreKey.attestation))
+        XCTAssertEqual(keys.loadKey(), AttestationKey(keyId: "k1", attested: false), "the key is kept")
+    }
+
+    func testReInitializeStartsTheNewClientsAttemptOnceTheOldOneEnds() async throws {
+        let gate = Gate()
+        fake.gate = gate
+        let old = try client()
+        let oldAttestor = try XCTUnwrap(old.attestor)
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce2))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        old.attestIfDue()
+        try await waitUntilParkedInAppAttest()
+
+        // What MapSocket.initialize does: a new client, the old one suspended, then the new one kicked.
+        let new = try client()
+        let newAttestor = try XCTUnwrap(new.attestor)
+        old.suspend()
+        new.attestIfDue()
+        XCTAssertEqual(MockURLProtocol.requests(path: challengePath).count, 1, "the old attempt still holds App Attest")
+
+        gate.open()
+        let oldOutcome = await oldAttestor.waitUntilIdle()
+        XCTAssertEqual(oldOutcome, .cancelled)
+        for _ in 0..<400 where newAttestor.currentSchedule.verifiedUserId == nil {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        await newAttestor.waitUntilIdle()
+        XCTAssertEqual(newAttestor.currentSchedule.verifiedUserId, "u1", "the new client's start-up attempt ran once the old one ended")
+        XCTAssertEqual(MockURLProtocol.requests(path: attestPath).count, 1)
+        XCTAssertEqual(MockURLProtocol.requests(path: challengePath).count, 2)
+        XCTAssertEqual(keys.loadKey(), AttestationKey(keyId: "k1", attested: true), "the old attempt's key was reused")
+    }
+
+    func testAttestorsInOneProcessShareTheSavedSchedule() async throws {
+        let first = try attestor()
+        let second = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        let outcome = await first.attempt()
+        XCTAssertEqual(outcome, .verdict(.passed))
+        let again = await second.attempt()
+        XCTAssertEqual(again, .notDue, "the second attestor reads the verdict the first one saved")
+        XCTAssertEqual(second.currentSchedule, first.currentSchedule)
     }
 
     // MARK: Re-keying

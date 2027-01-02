@@ -174,13 +174,19 @@ public final class MapSocketClient {
         Self.deviceId(in: store)
     }
 
+    /// Read, create and save under one lock: attestation asks for the id from a background task while track calls
+    /// build their bodies, and on a fresh install both must get the same id.
+    private static let deviceIdLock = NSLock()
+
     static func deviceId(in store: KeyValueStore) -> String {
-        if let id = store.string(forKey: StoreKey.deviceId) {
+        deviceIdLock.withCriticalSection {
+            if let id = store.string(forKey: StoreKey.deviceId) {
+                return id
+            }
+            let id = UUID().uuidString
+            store.set(id, forKey: StoreKey.deviceId)
             return id
         }
-        let id = UUID().uuidString
-        store.set(id, forKey: StoreKey.deviceId)
-        return id
     }
 
     // MARK: Device attestation

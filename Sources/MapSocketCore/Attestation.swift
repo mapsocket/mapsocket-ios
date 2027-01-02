@@ -21,7 +21,10 @@ public enum AppAttestError: Error, Equatable, Sendable {
     case invalidKey
     /// `DCError.featureUnsupported`.
     case unsupported
-    /// Anything else (`serverUnavailable`, `unknownSystemFailure`, `invalidInput`, …).
+    /// `DCError.serverUnavailable`: Apple couldn't be reached. Try again later with the same key.
+    case serverUnavailable
+    /// Anything else (`unknownSystemFailure`, `invalidInput`, …). Apple's guidance: discard the key and start again
+    /// with a new one.
     case failed(String)
 }
 
@@ -39,9 +42,17 @@ public struct AttestationKey: Codable, Equatable, Sendable {
 
 /// Where the App Attest key id lives. The Keychain (this device only, not synced) in apps.
 public protocol AttestationKeyStore: AnyObject {
-    func loadKey() -> AttestationKey?
-    /// Nil deletes it.
-    func saveKey(_ key: AttestationKey?)
+    /// Nil when there is no key. Throws when the store can't be read right now (a Keychain that is locked, say), so
+    /// "can't read it" is never mistaken for "there is none".
+    func loadKey() throws -> AttestationKey?
+    /// Nil deletes it. Throws when it couldn't be saved.
+    func saveKey(_ key: AttestationKey?) throws
+}
+
+/// Thrown by an `AttestationKeyStore` that can't be read or written right now.
+public enum AttestationKeyStoreError: Error, Equatable, Sendable {
+    /// The Keychain's `OSStatus` (for example `errSecInteractionNotAllowed` before the first unlock after a reboot).
+    case unavailable(Int32)
 }
 
 /// In-memory key store, for tests and previews.
@@ -164,6 +175,9 @@ final class DeviceAttestor {
     /// One attempt at a time per process, even across clients (re-`initialize`), since they share the Keychain key.
     private static let processLock = NSLock()
     private static var processBusy = false
+    /// The latest attestor whose `kick()` found another attempt running (the old client's, after a re-`initialize`).
+    /// Kicked again when that attempt ends, so its start-up attempt isn't lost. Guarded by `processLock`.
+    private static var pendingKick: (() -> Void)?
 
     private let lock = NSLock()
     private var schedule: AttestationSchedule
@@ -190,12 +204,17 @@ final class DeviceAttestor {
         self.userId = userId
         self.deviceId = deviceId
         self.beginBackgroundWork = beginBackgroundWork
-        if let data = store.data(forKey: StoreKey.attestation),
-           let saved = try? JSONDecoder().decode(AttestationSchedule.self, from: data) {
-            schedule = saved
-        } else {
-            schedule = AttestationSchedule()
-        }
+        schedule = Self.savedSchedule(in: store) ?? AttestationSchedule()
+    }
+
+    private static func savedSchedule(in store: KeyValueStore) -> AttestationSchedule? {
+        store.data(forKey: StoreKey.attestation).flatMap { try? JSONDecoder().decode(AttestationSchedule.self, from: $0) }
+    }
+
+    /// Takes the schedule from the store. Another attestor in this process (an older client's) writes the same key, so
+    /// the copy in memory can be behind. Call with `lock` held.
+    private func reloadSchedule() {
+        if let saved = Self.savedSchedule(in: store) { schedule = saved }
     }
 
     var currentSchedule: AttestationSchedule { lock.withCriticalSection { schedule } }
@@ -203,9 +222,14 @@ final class DeviceAttestor {
     /// Starts an attempt in the background if one is due and none is running. Cheap when nothing is due; never waits.
     func kick() {
         lock.withCriticalSection {
-            guard running == nil, !unsupported, let user = userId(), isDue(userId: user, now: now()) else { return }
+            guard running == nil, !unsupported, let user = userId() else { return }
+            reloadSchedule()
+            guard isDue(userId: user, now: now()) else { return }
             let claimed: Bool = Self.processLock.withCriticalSection {
-                if Self.processBusy { return false }
+                if Self.processBusy {
+                    Self.pendingKick = { [weak self] in self?.kick() }
+                    return false
+                }
                 Self.processBusy = true
                 return true
             }
@@ -215,7 +239,12 @@ final class DeviceAttestor {
                 let outcome = await self.attempt()
                 endWork()
                 self.lock.withCriticalSection { self.running = nil }
-                Self.processLock.withCriticalSection { Self.processBusy = false }
+                let next: (() -> Void)? = Self.processLock.withCriticalSection {
+                    Self.processBusy = false
+                    defer { Self.pendingKick = nil }
+                    return Self.pendingKick
+                }
+                next?()
                 return outcome
             }
         }
@@ -256,7 +285,7 @@ final class DeviceAttestor {
             return .unsupported
         }
         guard let userId = userId() else { return .noUser }
-        guard lock.withCriticalSection({ isDue(userId: userId, now: now()) }) else { return .notDue }
+        guard lock.withCriticalSection({ reloadSchedule(); return isDue(userId: userId, now: now()) }) else { return .notDue }
         let deviceId = self.deviceId()
 
         var nonce: String?
@@ -280,12 +309,26 @@ final class DeviceAttestor {
                 }
                 let hash = SHA256Digest.hash(Data(currentNonce.utf8))
 
+                let stored: AttestationKey?
+                do {
+                    stored = try keyStore.loadKey()
+                } catch {
+                    // Not "no key": making a new one now would leave the server with a key the device can't keep.
+                    logger.log(.info, "Couldn't read the App Attest key (\(error)); trying again later.")
+                    return fail("key_store_unavailable")
+                }
                 let key: AttestationKey
-                if let stored = keyStore.loadKey() {
+                if let stored = stored {
                     key = stored
                 } else {
                     key = AttestationKey(keyId: try await provider.generateKey(), attested: false)
-                    keyStore.saveKey(key)
+                    do {
+                        try keyStore.saveKey(key)
+                    } catch {
+                        // Don't attest a key that wasn't kept.
+                        logger.log(.info, "Couldn't save the App Attest key (\(error)); trying again later.")
+                        return fail("key_store_unavailable")
+                    }
                 }
                 if Task.isCancelled { return .cancelled }
 
@@ -304,30 +347,43 @@ final class DeviceAttestor {
                 nonce = nil
                 let result = try await api.fraudAttest(body)
                 if !key.attested {
-                    keyStore.saveKey(AttestationKey(keyId: key.keyId, attested: true))
+                    do {
+                        try keyStore.saveKey(AttestationKey(keyId: key.keyId, attested: true))
+                    } catch {
+                        logger.log(.info, "Couldn't mark the App Attest key as attested (\(error)).")
+                    }
                 }
                 return record(result, userId: userId, challengeExpiresAt: challengeExpiresAt,
                               challengeReceivedAt: challengeReceivedAt)
             } catch let error as AppAttestError {
+                // A cancelled attempt (re-`initialize`) didn't fail: leave the schedule and the key as they are.
+                if Task.isCancelled { return .cancelled }
                 switch error {
                 case .invalidKey where !rekeyed:
                     // The nonce wasn't sent, so it is still good for the new key.
                     rekeyed = true
-                    keyStore.saveKey(nil)
+                    discardKey()
                     logger.log(.info, "App Attest key is invalid; generating a new one.")
                 case .invalidKey:
-                    keyStore.saveKey(nil)
+                    discardKey()
                     return fail("app_attest_invalid_key")
                 case .unsupported:
                     lock.withCriticalSection { unsupported = true }
                     logger.log(.debug, "App Attest isn't supported on this device; device attestation skipped.")
                     return .unsupported
+                case .serverUnavailable:
+                    // Apple's guidance: try again later with the same key.
+                    logger.log(.info, "App Attest: Apple's server is unavailable; trying again later.")
+                    return fail("app_attest_unavailable")
                 case .failed(let message):
+                    // Apple's guidance for any other error: discard the key; the next attempt makes a new one.
+                    discardKey()
                     logger.log(.info, "App Attest failed: \(message)")
                     return fail("app_attest_failed")
                 }
             } catch {
                 let e = MapSocketError.from(error)
+                if Task.isCancelled || e.code == MapSocketError.Code.cancelled { return .cancelled }
                 switch e.code {
                 case MapSocketError.Code.invalidNonce where !renewedNonce:
                     renewedNonce = true
@@ -335,11 +391,11 @@ final class DeviceAttestor {
                 case MapSocketError.Code.attestationKeyUnknown where !rekeyed:
                     rekeyed = true
                     nonce = nil
-                    keyStore.saveKey(nil)
+                    discardKey()
                     logger.log(.info, "MapSocket doesn't know this App Attest key; generating a new one.")
                 case MapSocketError.Code.attestationKeyUnknown, MapSocketError.Code.invalidAttestation:
                     // Start the next attempt from a fresh key.
-                    keyStore.saveKey(nil)
+                    discardKey()
                     logger.log(.info, "Device attestation rejected (\(e.code)).")
                     return fail(e.code)
                 case MapSocketError.Code.attestationOff, MapSocketError.Code.attestationNotConfigured:
@@ -357,6 +413,14 @@ final class DeviceAttestor {
                     return fail(e.code)
                 }
             }
+        }
+    }
+
+    private func discardKey() {
+        do {
+            try keyStore.saveKey(nil)
+        } catch {
+            logger.log(.info, "Couldn't delete the App Attest key (\(error)).")
         }
     }
 

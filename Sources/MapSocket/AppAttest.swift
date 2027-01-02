@@ -70,6 +70,7 @@ public final class AppleAppAttestProvider: AppAttestProvider {
             switch dc.code {
             case .invalidKey: return .invalidKey
             case .featureUnsupported: return .unsupported
+            case .serverUnavailable: return .serverUnavailable
             default: return .failed("DCError \(dc.code.rawValue): \(dc.localizedDescription)")
             }
         }
@@ -78,6 +79,7 @@ public final class AppleAppAttestProvider: AppAttestProvider {
             switch ns.code {
             case DCError.Code.invalidKey.rawValue: return .invalidKey
             case DCError.Code.featureUnsupported.rawValue: return .unsupported
+            case DCError.Code.serverUnavailable.rawValue: return .serverUnavailable
             default: break
             }
         }
@@ -109,27 +111,36 @@ public final class KeychainAttestationKeyStore: AttestationKeyStore {
         ]
     }
 
-    public func loadKey() -> AttestationKey? {
+    /// Nil only when there is no item (`errSecItemNotFound`) or it can't be decoded. Any other status (for example
+    /// `errSecInteractionNotAllowed` before the first unlock) throws `AttestationKeyStoreError.unavailable`.
+    public func loadKey() throws -> AttestationKey? {
         var query = baseQuery
         query[kSecReturnData as String] = kCFBooleanTrue
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else {
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        switch status {
+        case errSecSuccess:
+            guard let data = item as? Data else { return nil }
+            return try? JSONDecoder().decode(AttestationKey.self, from: data)
+        case errSecItemNotFound:
             return nil
+        default:
+            throw AttestationKeyStoreError.unavailable(status)
         }
-        return try? JSONDecoder().decode(AttestationKey.self, from: data)
     }
 
-    public func saveKey(_ key: AttestationKey?) {
-        SecItemDelete(baseQuery as CFDictionary)
+    public func saveKey(_ key: AttestationKey?) throws {
+        let deleted = SecItemDelete(baseQuery as CFDictionary)
+        guard deleted == errSecSuccess || deleted == errSecItemNotFound else {
+            throw AttestationKeyStoreError.unavailable(deleted)
+        }
         guard let key = key, let data = try? JSONEncoder().encode(key) else { return }
         var attributes = baseQuery
         attributes[kSecValueData as String] = data
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(attributes as CFDictionary, nil)
-        if status != errSecSuccess {
-            print("[MapSocket] Couldn't save the App Attest key id in the Keychain (OSStatus \(status)).")
-        }
+        guard status == errSecSuccess else { throw AttestationKeyStoreError.unavailable(status) }
     }
 }
 #endif

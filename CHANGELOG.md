@@ -21,9 +21,16 @@
   behaviour.
 - New public API: `MapSocketOptions.attestation`, `MapSocketClient.attestIfDue()`, `AppAttestProvider`,
   `AppAttestError`, `AppleAppAttestProvider`, `AttestationKey`, `AttestationKeyStore`, `KeychainAttestationKeyStore`,
-  `InMemoryAttestationKeyStore`, `AttestationTiming`, `UserFraud`, `DeviceAttestation`, `AttestationVerdict`,
-  `TrackRequest.timeZone`, and new error codes (`invalid_input`, `attestation_off`, `attestation_not_configured`,
+  `InMemoryAttestationKeyStore`, `AttestationKeyStoreError`, `AttestationTiming`, `UserFraud`, `DeviceAttestation`,
+  `AttestationVerdict`, `TrackRequest.timeZone`, and new error codes (`invalid_input`, `attestation_off`, `attestation_not_configured`,
   `invalid_nonce`, `invalid_attestation`, `attestation_key_unknown`).
+- Attestation and its key: the key is kept after Apple's `serverUnavailable` (`AppAttestError.serverUnavailable`) and
+  discarded after any other App Attest error, so the next attempt starts from a new key. `AttestationKeyStore`'s
+  methods throw: the Keychain store reports a Keychain it can't read (for example before the first unlock after a
+  reboot) instead of treating it as "no key", and the attempt backs off without making a new key. A cancelled attempt
+  (a second `initialize` while one runs) isn't counted as a failure, and the new client's attempt starts as soon as the
+  old one ends. The install's `deviceId` is created once even when attestation and a track call first ask for it at
+  the same time.
 - **Tested with fakes only.** The App Attest flow is covered by unit tests with a fake App Attest provider and a
   mocked HTTP layer; the `DCAppAttestService` code compiles for iOS devices but has not yet run on a real device
   against the live API. A real-device check (development and production App Attest environments) is needed before

@@ -37,8 +37,13 @@ final class AppleAppAttestProviderTests: XCTestCase {
         XCTAssertEqual(AppleAppAttestProvider.map(DCError(.invalidKey)), .invalidKey)
         XCTAssertEqual(AppleAppAttestProvider.map(DCError(.featureUnsupported)), .unsupported)
         XCTAssertEqual(AppleAppAttestProvider.map(NSError(domain: DCErrorDomain, code: DCError.Code.invalidKey.rawValue)), .invalidKey)
-        guard case .failed = AppleAppAttestProvider.map(DCError(.serverUnavailable)) else {
-            return XCTFail("serverUnavailable should be a plain failure")
+        XCTAssertEqual(AppleAppAttestProvider.map(DCError(.serverUnavailable)), .serverUnavailable, "kept: retry with the same key")
+        XCTAssertEqual(
+            AppleAppAttestProvider.map(NSError(domain: DCErrorDomain, code: DCError.Code.serverUnavailable.rawValue)),
+            .serverUnavailable
+        )
+        guard case .failed = AppleAppAttestProvider.map(DCError(.invalidInput)) else {
+            return XCTFail("invalidInput should be a plain failure (the key is discarded)")
         }
         guard case .failed = AppleAppAttestProvider.map(nil) else {
             return XCTFail("no error and no result should be a plain failure")
@@ -57,15 +62,19 @@ final class AppleAppAttestProviderTests: XCTestCase {
 final class KeychainAttestationKeyStoreTests: XCTestCase {
     func testRoundTrip() throws {
         let store = KeychainAttestationKeyStore(service: "com.mapsocket.sdk.tests", account: UUID().uuidString)
-        store.saveKey(AttestationKey(keyId: "k1", attested: false))
-        guard let loaded = store.loadKey() else {
+        do {
+            try store.saveKey(AttestationKey(keyId: "k1", attested: false))
+        } catch {
+            throw XCTSkip("No Keychain access in this test host (\(error)).")
+        }
+        guard let loaded = try store.loadKey() else {
             throw XCTSkip("No Keychain access in this test host.")
         }
         XCTAssertEqual(loaded, AttestationKey(keyId: "k1", attested: false))
-        store.saveKey(AttestationKey(keyId: "k1", attested: true))
-        XCTAssertEqual(store.loadKey(), AttestationKey(keyId: "k1", attested: true))
-        store.saveKey(nil)
-        XCTAssertNil(store.loadKey())
+        try store.saveKey(AttestationKey(keyId: "k1", attested: true))
+        XCTAssertEqual(try store.loadKey(), AttestationKey(keyId: "k1", attested: true))
+        try store.saveKey(nil)
+        XCTAssertNil(try store.loadKey(), "no item is nil, not an error")
     }
 }
 #endif
