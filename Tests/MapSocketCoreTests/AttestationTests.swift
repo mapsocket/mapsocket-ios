@@ -667,6 +667,35 @@ final class AttestationTests: XCTestCase {
         _ = await c.attestor?.waitUntilIdle()
     }
 
+    func testAHoldForANewUserHoldsOffThatUserToo() async throws {
+        // The last verdict was for another user, so u1 is due at once; a run for u1 cut short must still hold off.
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        store.set("previous-user", forKey: StoreKey.userId)
+        _ = await a.attempt()
+        XCTAssertEqual(a.currentSchedule.verifiedUserId, "previous-user")
+        store.set("u1", forKey: StoreKey.userId)
+        let gate = Gate()
+        fake.gate = gate
+        let c = try client()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce2))
+        c.attestIfDue()
+        // Parked in generateAssertion (the key was attested by the first run) once the second challenge went out.
+        for _ in 0..<400 where MockURLProtocol.requests(path: challengePath).count < 2 {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(MockURLProtocol.requests(path: challengePath).count, 2)
+        // Killed here: the saved hold is for u1, so a relaunch finds nothing due for an hour (checked on the schedule,
+        // not by running another attempt, so a regression fails instead of parking at the gate).
+        let saved = try JSONDecoder().decode(AttestationSchedule.self, from: XCTUnwrap(store.data(forKey: StoreKey.attestation)))
+        XCTAssertEqual(saved.verifiedUserId, "u1", "the hold is for this run's user")
+        XCTAssertEqual(saved.nextAttemptAt, clock.now.addingTimeInterval(3600))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        gate.open()
+        _ = await c.attestor?.waitUntilIdle()
+    }
+
     func testTheHoldKeepsTheVerdictAndIsReplacedByTheOutcome() async throws {
         let a = try attestor()
         MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))

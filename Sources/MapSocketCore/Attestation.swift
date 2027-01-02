@@ -327,6 +327,8 @@ final class DeviceAttestor {
         // The outcome replaces the hold; an attempt that was cancelled or found App Attest unsupported gives it back.
         var hold = previous
         hold.nextAttemptAt = now().addingTimeInterval(AttestationTiming.firstBackoff)
+        // For this user: a run due because the user changed would otherwise still look due after it was cut short.
+        hold.verifiedUserId = userId
         update(hold)
         let outcome = await run(userId: userId)
         if outcome == .cancelled || outcome == .unsupported {
@@ -463,7 +465,7 @@ final class DeviceAttestor {
                         + "device integrity. Trying again in 24 h.")
                     return off(e.code)
                 case MapSocketError.Code.planLimit:
-                    logger.log(.info, "Device attestation needs a paid plan (plan_limit); trying again in 24 h.")
+                    logger.log(.info, "Device attestation isn't on the Sandbox (plan_limit; it needs pay as you go); trying again in 24 h.")
                     return off(e.code)
                 case MapSocketError.Code.rateLimited:
                     return fail(e.code, atLeast: e.retryAfter ?? 0)
