@@ -177,12 +177,15 @@ final class DeviceAttestor {
     private static var processBusy = false
     /// The latest attestor whose `kick()` found another attempt running (the old client's, after a re-`initialize`).
     /// Kicked again when that attempt ends, so its start-up attempt isn't lost. Guarded by `processLock`.
-    private static var pendingKick: (() -> Void)?
+    private static weak var pendingKick: DeviceAttestor?
 
     private let lock = NSLock()
     private var schedule: AttestationSchedule
     private var running: Task<Outcome, Never>?
     private var unsupported = false
+    /// Set by `cancel()` (its client was suspended by a re-`initialize`): no more attempts from this attestor, even if a
+    /// track call still in flight on the old client kicks it.
+    private var retired = false
 
     init(
         provider: AppAttestProvider,
@@ -222,12 +225,12 @@ final class DeviceAttestor {
     /// Starts an attempt in the background if one is due and none is running. Cheap when nothing is due; never waits.
     func kick() {
         lock.withCriticalSection {
-            guard running == nil, !unsupported, let user = userId() else { return }
+            guard running == nil, !unsupported, !retired, let user = userId() else { return }
             reloadSchedule()
             guard isDue(userId: user, now: now()) else { return }
             let claimed: Bool = Self.processLock.withCriticalSection {
                 if Self.processBusy {
-                    Self.pendingKick = { [weak self] in self?.kick() }
+                    Self.pendingKick = self
                     return false
                 }
                 Self.processBusy = true
@@ -239,12 +242,12 @@ final class DeviceAttestor {
                 let outcome = await self.attempt()
                 endWork()
                 self.lock.withCriticalSection { self.running = nil }
-                let next: (() -> Void)? = Self.processLock.withCriticalSection {
+                let next: DeviceAttestor? = Self.processLock.withCriticalSection {
                     Self.processBusy = false
                     defer { Self.pendingKick = nil }
                     return Self.pendingKick
                 }
-                next?()
+                next?.kick()
                 return outcome
             }
         }
@@ -257,8 +260,16 @@ final class DeviceAttestor {
         return await task?.value
     }
 
+    /// Stops this attestor for good: cancels the running attempt, and later `kick()`s and `attempt()`s do nothing.
     func cancel() {
-        lock.withCriticalSection { running }?.cancel()
+        let task: Task<Outcome, Never>? = lock.withCriticalSection {
+            retired = true
+            return running
+        }
+        task?.cancel()
+        Self.processLock.withCriticalSection {
+            if Self.pendingKick === self { Self.pendingKick = nil }
+        }
     }
 
     private func isDue(userId: String, now: Date) -> Bool {
@@ -278,6 +289,7 @@ final class DeviceAttestor {
     /// One attempt: challenge, key, attestation or assertion, verdict. Re-keys at most once (Apple's `invalidKey` or
     /// the server's `attestation_key_unknown`) and fetches a new nonce at most once (`invalid_nonce`).
     func attempt() async -> Outcome {
+        if lock.withCriticalSection({ retired }) { return .cancelled }
         if lock.withCriticalSection({ unsupported }) { return .unsupported }
         guard provider.isSupported else {
             lock.withCriticalSection { unsupported = true }

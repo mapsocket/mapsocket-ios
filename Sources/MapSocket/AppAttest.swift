@@ -130,17 +130,33 @@ public final class KeychainAttestationKeyStore: AttestationKeyStore {
         }
     }
 
+    /// Changes the existing item in place (`SecItemUpdate`) and adds one only when there is none, so a failed write
+    /// never leaves the install without the key it had. Nil deletes it.
     public func saveKey(_ key: AttestationKey?) throws {
-        let deleted = SecItemDelete(baseQuery as CFDictionary)
-        guard deleted == errSecSuccess || deleted == errSecItemNotFound else {
-            throw AttestationKeyStoreError.unavailable(deleted)
+        guard let key = key else {
+            let deleted = SecItemDelete(baseQuery as CFDictionary)
+            guard deleted == errSecSuccess || deleted == errSecItemNotFound else {
+                throw AttestationKeyStoreError.unavailable(deleted)
+            }
+            return
         }
-        guard let key = key, let data = try? JSONEncoder().encode(key) else { return }
-        var attributes = baseQuery
-        attributes[kSecValueData as String] = data
-        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(attributes as CFDictionary, nil)
-        guard status == errSecSuccess else { throw AttestationKeyStoreError.unavailable(status) }
+        guard let data = try? JSONEncoder().encode(key) else { return }
+        let changes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updated = SecItemUpdate(baseQuery as CFDictionary, changes as CFDictionary)
+        switch updated {
+        case errSecSuccess:
+            return
+        case errSecItemNotFound:
+            var attributes = baseQuery
+            attributes.merge(changes) { _, new in new }
+            let added = SecItemAdd(attributes as CFDictionary, nil)
+            guard added == errSecSuccess else { throw AttestationKeyStoreError.unavailable(added) }
+        default:
+            throw AttestationKeyStoreError.unavailable(updated)
+        }
     }
 }
 #endif

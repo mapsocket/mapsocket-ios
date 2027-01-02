@@ -61,7 +61,8 @@ final class AppleAppAttestProviderTests: XCTestCase {
 #if os(iOS) && canImport(Security)
 final class KeychainAttestationKeyStoreTests: XCTestCase {
     func testRoundTrip() throws {
-        let store = KeychainAttestationKeyStore(service: "com.mapsocket.sdk.tests", account: UUID().uuidString)
+        let account = UUID().uuidString
+        let store = KeychainAttestationKeyStore(service: "com.mapsocket.sdk.tests", account: account)
         do {
             try store.saveKey(AttestationKey(keyId: "k1", attested: false))
         } catch {
@@ -71,8 +72,13 @@ final class KeychainAttestationKeyStoreTests: XCTestCase {
             throw XCTSkip("No Keychain access in this test host.")
         }
         XCTAssertEqual(loaded, AttestationKey(keyId: "k1", attested: false))
+        // Saving over an existing key changes it in place (the update path).
         try store.saveKey(AttestationKey(keyId: "k1", attested: true))
         XCTAssertEqual(try store.loadKey(), AttestationKey(keyId: "k1", attested: true))
+        try store.saveKey(AttestationKey(keyId: "k2", attested: false))
+        XCTAssertEqual(try store.loadKey(), AttestationKey(keyId: "k2", attested: false))
+        let sameItem = KeychainAttestationKeyStore(service: "com.mapsocket.sdk.tests", account: account)
+        XCTAssertEqual(try sameItem.loadKey(), AttestationKey(keyId: "k2", attested: false), "one item, read by another store")
         try store.saveKey(nil)
         XCTAssertNil(try store.loadKey(), "no item is nil, not an error")
     }

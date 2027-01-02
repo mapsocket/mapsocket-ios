@@ -291,6 +291,43 @@ public struct DeviceAttestation: Codable, Equatable, Sendable {
     public let expiresAt: String?
 }
 
+// Lenient decoding for `user.fraud`: it rides on every track response, so a field that is missing, null or of an
+// unexpected type must never make the whole response (or a queued replay) fail to decode. Each field is read on its
+// own and falls back to nil (or `.unknown` for a missing verdict); a `device` that isn't an object is nil, and a
+// `fraud` that isn't one decodes as empty.
+extension UserFraud {
+    private enum CodingKeys: String, CodingKey {
+        case passed, device
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try? decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            passed: (try? c?.decodeIfPresent(Bool.self, forKey: .passed)) ?? nil,
+            device: (try? c?.decodeIfPresent(DeviceAttestation.self, forKey: .device)) ?? nil
+        )
+    }
+}
+
+extension DeviceAttestation {
+    private enum CodingKeys: String, CodingKey {
+        case platform, verdict, attestedAt, expiresAt
+    }
+
+    /// A missing or null `verdict` decodes as `.unknown`; a string this SDK doesn't know stays `.other(raw)`. Throws
+    /// only when `device` isn't an object at all, which `UserFraud` then reads as no device.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            platform: (try? c.decodeIfPresent(String.self, forKey: .platform)) ?? nil,
+            verdict: ((try? c.decodeIfPresent(String.self, forKey: .verdict)) ?? nil).map(AttestationVerdict.init(rawValue:))
+                ?? .unknown,
+            attestedAt: (try? c.decodeIfPresent(String.self, forKey: .attestedAt)) ?? nil,
+            expiresAt: (try? c.decodeIfPresent(String.self, forKey: .expiresAt)) ?? nil
+        )
+    }
+}
+
 /// A device attestation verdict. Unknown values decode as `.other(rawValue)` instead of failing.
 public enum AttestationVerdict: Equatable, Hashable, Codable, CustomStringConvertible, Sendable {
     case passed

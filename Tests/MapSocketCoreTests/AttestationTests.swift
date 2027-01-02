@@ -563,6 +563,48 @@ final class AttestationTests: XCTestCase {
         XCTAssertEqual(keys.loadKey(), AttestationKey(keyId: "k1", attested: true), "the old attempt's key was reused")
     }
 
+    func testASuspendedClientStartsNoMoreAttempts() async throws {
+        let provider = FakeLocationProvider()
+        provider.nextFix = .success(fix(at: clock.now))
+        let old = try client(provider: provider)
+        let a = try XCTUnwrap(old.attestor)
+        old.suspend()
+        MockURLProtocol.respond(path: "/v1/track", 200, json: trackResponseJSON)
+        // A track call still in flight on the old client kicks its attestor as it finishes.
+        _ = try await old.trackOnce()
+        old.attestIfDue()
+        _ = await a.waitUntilIdle()
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertTrue(MockURLProtocol.requests(path: challengePath).isEmpty)
+        XCTAssertTrue(fake.calls.isEmpty)
+    }
+
+    func testASuspendedClientIsNotKickedWhenTheRunningAttemptEnds() async throws {
+        let gate = Gate()
+        fake.gate = gate
+        let first = try client()
+        let firstAttestor = try XCTUnwrap(first.attestor)
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("unknown", expiresAt: nil))
+        first.attestIfDue()
+        try await waitUntilParkedInAppAttest()
+
+        // A second client kicks while the first attempt runs (so it waits its turn), then is itself suspended.
+        let second = try client()
+        let secondAttestor = try XCTUnwrap(second.attestor)
+        second.attestIfDue()
+        second.suspend()
+
+        gate.open()
+        let outcome = await firstAttestor.waitUntilIdle()
+        XCTAssertEqual(outcome, .verdict(.unknown))
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let secondOutcome = await secondAttestor.waitUntilIdle()
+        XCTAssertNil(secondOutcome, "the suspended client never started an attempt")
+        XCTAssertEqual(MockURLProtocol.requests(path: challengePath).count, 1)
+    }
+
     func testAttestorsInOneProcessShareTheSavedSchedule() async throws {
         let first = try attestor()
         let second = try attestor()
@@ -875,6 +917,26 @@ final class FraudResponseTests: XCTestCase {
         let result = try JSONDecoder().decode(TrackResult.self, from: Data(json.utf8))
         XCTAssertEqual(result.user?.fraud, UserFraud(passed: false, device: nil))
         XCTAssertNil(result.user?.recordedAt)
+    }
+
+    /// `user.fraud` is on every track response: odd shapes in it must never fail the response.
+    func testMissingNullOrMistypedFraudFieldsNeverFailTheResponse() throws {
+        func fraud(_ json: String) throws -> UserFraud? {
+            try JSONDecoder().decode(TrackResult.self, from: Data(#"{"user":{"userId":"u1","fraud":\#(json)}}"#.utf8)).user?.fraud
+        }
+        XCTAssertEqual(try fraud(#"{"device":{"platform":"ios"}}"#)?.device?.verdict, .unknown, "missing verdict")
+        XCTAssertEqual(try fraud(#"{"device":{"platform":"ios","verdict":null}}"#)?.device?.verdict, .unknown, "null verdict")
+        XCTAssertEqual(try fraud(#"{"device":{"verdict":"expired"}}"#)?.device?.verdict, .other("expired"))
+        XCTAssertEqual(try fraud(#"{"device":{"verdict":7,"platform":1,"attestedAt":false}}"#)?.device,
+                       DeviceAttestation(platform: nil, verdict: .unknown, attestedAt: nil, expiresAt: nil))
+        XCTAssertEqual(try fraud(#"{"passed":"yes","device":"ios"}"#), UserFraud(passed: nil, device: nil))
+        XCTAssertEqual(try fraud(#""blocked""#), UserFraud(passed: nil, device: nil))
+        let full = try fraud(#"{"passed":true,"device":{"platform":"ios","verdict":"passed","expiresAt":"2027-01-03T00:00:00Z"}}"#)
+        XCTAssertEqual(full, UserFraud(passed: true, device: DeviceAttestation(platform: "ios", verdict: .passed, attestedAt: nil,
+                                                                               expiresAt: "2027-01-03T00:00:00Z")))
+        // Encodes back to the same fields (queued results and logs).
+        let again = try JSONDecoder().decode(UserFraud.self, from: JSONEncoder().encode(full))
+        XCTAssertEqual(again, full)
     }
 
     func testToleratesNullsAndNewVerdicts() throws {
