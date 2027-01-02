@@ -18,5 +18,5 @@ Pod::Spec.new do |s|
   # One module named MapSocket. The SwiftPM split (MapSocketCore + MapSocket) is bridged with
   # `#if canImport(MapSocketCore)` in the glue files.
   s.source_files     = 'Sources/MapSocketCore/**/*.swift', 'Sources/MapSocket/**/*.swift'
-  s.frameworks       = 'CoreLocation', 'UIKit'
+  s.frameworks       = 'CoreLocation', 'UIKit', 'DeviceCheck', 'Security'
 end

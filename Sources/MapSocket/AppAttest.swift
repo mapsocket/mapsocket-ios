@@ -1,0 +1,135 @@
+import Foundation
+#if canImport(MapSocketCore)
+import MapSocketCore
+#endif
+
+#if canImport(DeviceCheck)
+import DeviceCheck
+
+/// `DCAppAttestService` as an `AppAttestProvider`. Unsupported (so skipped silently) in the Simulator, on a Mac
+/// (Mac Catalyst, or an iPad app running on a Mac) and on devices where `isSupported` is false.
+///
+/// The app needs the App Attest capability (entitlement `com.apple.developer.devicecheck.appattest-environment`),
+/// and the project's Team ID and bundle ID set in the MapSocket dashboard.
+@available(iOS 14.0, macOS 11.0, *)
+public final class AppleAppAttestProvider: AppAttestProvider {
+    private let service: DCAppAttestService
+
+    public init(service: DCAppAttestService = .shared) {
+        self.service = service
+    }
+
+    public var isSupported: Bool {
+        #if targetEnvironment(simulator) || targetEnvironment(macCatalyst) || !os(iOS)
+        return false
+        #else
+        if ProcessInfo.processInfo.isiOSAppOnMac { return false }
+        return service.isSupported
+        #endif
+    }
+
+    public func generateKey() async throws -> String {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+            service.generateKey { keyId, error in
+                if let keyId = keyId, error == nil {
+                    continuation.resume(returning: keyId)
+                } else {
+                    continuation.resume(throwing: Self.map(error))
+                }
+            }
+        }
+    }
+
+    public func attestKey(_ keyId: String, clientDataHash: Data) async throws -> Data {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+            service.attestKey(keyId, clientDataHash: clientDataHash) { data, error in
+                if let data = data, error == nil {
+                    continuation.resume(returning: data)
+                } else {
+                    continuation.resume(throwing: Self.map(error))
+                }
+            }
+        }
+    }
+
+    public func generateAssertion(_ keyId: String, clientDataHash: Data) async throws -> Data {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+            service.generateAssertion(keyId, clientDataHash: clientDataHash) { data, error in
+                if let data = data, error == nil {
+                    continuation.resume(returning: data)
+                } else {
+                    continuation.resume(throwing: Self.map(error))
+                }
+            }
+        }
+    }
+
+    static func map(_ error: Error?) -> AppAttestError {
+        guard let error = error else { return .failed("No result and no error from App Attest.") }
+        if let dc = error as? DCError {
+            switch dc.code {
+            case .invalidKey: return .invalidKey
+            case .featureUnsupported: return .unsupported
+            default: return .failed("DCError \(dc.code.rawValue): \(dc.localizedDescription)")
+            }
+        }
+        let ns = error as NSError
+        if ns.domain == DCErrorDomain {
+            switch ns.code {
+            case DCError.Code.invalidKey.rawValue: return .invalidKey
+            case DCError.Code.featureUnsupported.rawValue: return .unsupported
+            default: break
+            }
+        }
+        return .failed("\(ns.domain) \(ns.code): \(ns.localizedDescription)")
+    }
+}
+#endif
+
+#if canImport(Security)
+import Security
+
+/// Keeps the App Attest key id in the Keychain: this device only, never synced or backed up to another device, and
+/// readable after the first unlock (background relaunches for location events can happen while the device is locked).
+public final class KeychainAttestationKeyStore: AttestationKeyStore {
+    private let service: String
+    private let account: String
+
+    public init(service: String = "com.mapsocket.sdk", account: String = "appAttestKey") {
+        self.service = service
+        self.account = account
+    }
+
+    private var baseQuery: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
+        ]
+    }
+
+    public func loadKey() -> AttestationKey? {
+        var query = baseQuery
+        query[kSecReturnData as String] = kCFBooleanTrue
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else {
+            return nil
+        }
+        return try? JSONDecoder().decode(AttestationKey.self, from: data)
+    }
+
+    public func saveKey(_ key: AttestationKey?) {
+        SecItemDelete(baseQuery as CFDictionary)
+        guard let key = key, let data = try? JSONEncoder().encode(key) else { return }
+        var attributes = baseQuery
+        attributes[kSecValueData as String] = data
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(attributes as CFDictionary, nil)
+        if status != errSecSuccess {
+            print("[MapSocket] Couldn't save the App Attest key id in the Keychain (OSStatus \(status)).")
+        }
+    }
+}
+#endif
