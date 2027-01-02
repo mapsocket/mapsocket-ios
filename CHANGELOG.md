@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2027-01-02
 
 - Track calls send `timeZone`, the device's IANA time zone (`TimeZone.autoupdatingCurrent.identifier`, which
   follows zone changes while the app runs), for MapSocket's time-zone mismatch check; left out when empty.
@@ -8,8 +8,9 @@
   changes for existing apps). One key per install, its key id in the Keychain (this device only); attested once, then
   assertions, against `POST /v1/fraud/challenge` and `POST /v1/fraud/attest`. Runs in the background at start-up and
   shortly before the verdict expires (`max(10 min, 10 %` of its lifetime, from server times), with backoff (1 h
-  doubling to 24 h; 24 h when the project isn't set up or the plan doesn't include it), re-keys once on `DCError.invalidKey` or `409 attestation_key_unknown`, never delays tracking,
-  and skips silently in the Simulator, on a Mac and on unsupported devices. Needs the App Attest capability and the
+  doubling to 24 h; 24 h when the project isn't set up or is on the free Sandbox), re-keys once on
+  `DCError.invalidKey` or `409 attestation_key_unknown`, never delays tracking, and skips silently in the Simulator,
+  on a Mac and on unsupported devices. Needs the App Attest capability and the
   Team ID and bundle ID in the MapSocket dashboard (see the README).
 - Track responses decode `user.fraud` as `TrackedUser.fraud`: `passed` and `device` (`platform`, `verdict`,
   `attestedAt`, `expiresAt`). That is all a publishable key now gets in `user.fraud`; both are optional and other
@@ -22,8 +23,8 @@
 - New public API: `MapSocketOptions.attestation`, `MapSocketClient.attestIfDue()`, `AppAttestProvider`,
   `AppAttestError`, `AppleAppAttestProvider`, `AttestationKey`, `AttestationKeyStore`, `KeychainAttestationKeyStore`,
   `InMemoryAttestationKeyStore`, `AttestationKeyStoreError`, `AttestationTiming`, `UserFraud`, `DeviceAttestation`,
-  `AttestationVerdict`, `TrackRequest.timeZone`, and new error codes (`invalid_input`, `attestation_off`, `attestation_not_configured`,
-  `invalid_nonce`, `invalid_attestation`, `attestation_key_unknown`).
+  `AttestationVerdict`, `TrackRequest.timeZone`, and new error codes (`invalid_input`, `attestation_off`,
+  `attestation_not_configured`, `invalid_nonce`, `invalid_attestation`, `attestation_key_unknown`).
 - Attestation and its key: the key is kept after Apple's `serverUnavailable` (`AppAttestError.serverUnavailable`) and
   discarded after any other App Attest error, so the next attempt starts from a new key. `AttestationKeyStore`'s
   methods throw: the Keychain store reports a Keychain it can't read (for example before the first unlock after a
@@ -39,6 +40,8 @@
   the hold back.
 - `user.fraud` never fails a track response: a missing or null `device.verdict` decodes as `.unknown`, other missing,
   null or mistyped fields as nil, and a `device` that isn't an object as no device.
+- The podspec's `source` and the README's CocoaPods line use the repository's tag names (`v0.3.0`); they said `0.2.0`,
+  which isn't a tag.
 - **Tested with fakes only.** The App Attest flow is covered by unit tests with a fake App Attest provider and a
   mocked HTTP layer; the `DCAppAttestService` code compiles for iOS devices but has not yet run on a real device
   against the live API. A real-device check (development and production App Attest environments) is needed before
