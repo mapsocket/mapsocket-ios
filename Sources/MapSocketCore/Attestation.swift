@@ -143,6 +143,9 @@ struct AttestationSchedule: Codable, Equatable {
     var verifiedUserId: String?
     /// The last verdict's lifetime, from server times. Bounds how far ahead a stored time can plausibly be.
     var lifetime: TimeInterval?
+    /// The project this schedule was made for: SHA-256 of "publishable key|base URL" (base64), never the key itself.
+    /// A schedule saved for another key or base URL (or before this field existed) counts as a fresh setup.
+    var owner: String?
 }
 
 // MARK: - The attestor
@@ -162,6 +165,7 @@ final class DeviceAttestor {
         case backedOff(String, TimeInterval)
     }
 
+    private let owner: String
     private let provider: AppAttestProvider
     private let keyStore: AttestationKeyStore
     private let store: KeyValueStore
@@ -188,6 +192,7 @@ final class DeviceAttestor {
     private var retired = false
 
     init(
+        owner: String = "",
         provider: AppAttestProvider,
         keyStore: AttestationKeyStore,
         store: KeyValueStore,
@@ -206,28 +211,34 @@ final class DeviceAttestor {
         self.now = now
         self.userId = userId
         self.deviceId = deviceId
+        self.owner = owner
         self.beginBackgroundWork = beginBackgroundWork
-        schedule = Self.savedSchedule(in: store) ?? AttestationSchedule()
+        schedule = AttestationSchedule(owner: owner)
+        reloadSchedule()
     }
 
-    private static func savedSchedule(in store: KeyValueStore) -> AttestationSchedule? {
-        store.data(forKey: StoreKey.attestation).flatMap { try? JSONDecoder().decode(AttestationSchedule.self, from: $0) }
+    /// The saved schedule, if it was made for this project. One saved for another publishable key or base URL (after
+    /// `initialize` with pk_test then pk_live, say), or before schedules had an owner, is a fresh setup: due at once.
+    private func savedSchedule() -> AttestationSchedule? {
+        guard let data = store.data(forKey: StoreKey.attestation),
+              let saved = try? JSONDecoder().decode(AttestationSchedule.self, from: data) else { return nil }
+        return saved.owner == owner ? saved : AttestationSchedule(owner: owner)
     }
 
     /// Takes the schedule from the store. Another attestor in this process (an older client's) writes the same key, so
     /// the copy in memory can be behind. Call with `lock` held.
     private func reloadSchedule() {
-        if let saved = Self.savedSchedule(in: store) { schedule = saved }
+        if let saved = savedSchedule() { schedule = saved }
     }
 
     var currentSchedule: AttestationSchedule { lock.withCriticalSection { schedule } }
 
     /// Starts an attempt in the background if one is due and none is running. Cheap when nothing is due; never waits.
     func kick() {
-        lock.withCriticalSection {
-            guard running == nil, !unsupported, !retired, let user = userId() else { return }
-            reloadSchedule()
-            guard isDue(userId: user, now: now()) else { return }
+        let started: Bool = lock.withCriticalSection {
+            guard running == nil, !unsupported, !retired, let user = userId() else { return true }
+            // Another attempt running in this process (an older client's) holds the schedule with its hold, so whether
+            // this one is due can only be judged after it ends: wait for it first, then decide.
             let claimed: Bool = Self.processLock.withCriticalSection {
                 if Self.processBusy {
                     Self.pendingKick = self
@@ -236,21 +247,30 @@ final class DeviceAttestor {
                 Self.processBusy = true
                 return true
             }
-            guard claimed else { return }
+            guard claimed else { return true }
+            reloadSchedule()
+            guard isDue(userId: user, now: now()) else { return false }
             let endWork = beginBackgroundWork()
             running = Task.detached(priority: .utility) { [self] in
                 let outcome = await self.attempt()
                 endWork()
                 self.lock.withCriticalSection { self.running = nil }
-                let next: DeviceAttestor? = Self.processLock.withCriticalSection {
-                    Self.processBusy = false
-                    defer { Self.pendingKick = nil }
-                    return Self.pendingKick
-                }
-                next?.kick()
+                Self.releaseProcess()
                 return outcome
             }
+            return true
         }
+        if !started { Self.releaseProcess() }
+    }
+
+    /// Ends this process's turn at App Attest and kicks the attestor that was waiting for it, if any.
+    private static func releaseProcess() {
+        let next: DeviceAttestor? = processLock.withCriticalSection {
+            processBusy = false
+            defer { pendingKick = nil }
+            return pendingKick
+        }
+        next?.kick()
     }
 
     /// Waits for the running attempt, if any (tests).
@@ -297,7 +317,34 @@ final class DeviceAttestor {
             return .unsupported
         }
         guard let userId = userId() else { return .noUser }
-        guard lock.withCriticalSection({ reloadSchedule(); return isDue(userId: userId, now: now()) }) else { return .notDue }
+        guard let previous: AttestationSchedule = lock.withCriticalSection({
+            reloadSchedule()
+            return isDue(userId: userId, now: now()) ? schedule : nil
+        }) else { return .notDue }
+
+        // Hold off the next attempt for the first backoff step before starting, so a run cut short (the app suspended
+        // or killed in the background before the outcome is saved) doesn't make every wake-up start a new challenge.
+        // The outcome replaces the hold; an attempt that was cancelled or found App Attest unsupported gives it back.
+        var hold = previous
+        hold.nextAttemptAt = now().addingTimeInterval(AttestationTiming.firstBackoff)
+        update(hold)
+        let outcome = await run(userId: userId)
+        if outcome == .cancelled || outcome == .unsupported {
+            giveBack(hold: hold, previous: previous)
+        }
+        return outcome
+    }
+
+    /// Puts `previous` back if `hold` is still the saved schedule (nothing else wrote one since).
+    private func giveBack(hold: AttestationSchedule, previous: AttestationSchedule) {
+        let stillHeld: Bool = lock.withCriticalSection {
+            reloadSchedule()
+            return schedule == hold
+        }
+        if stillHeld { update(previous) }
+    }
+
+    private func run(userId: String) async -> Outcome {
         let deviceId = self.deviceId()
 
         var nonce: String?
@@ -506,6 +553,8 @@ final class DeviceAttestor {
     }
 
     private func update(_ s: AttestationSchedule) {
+        var s = s
+        s.owner = owner
         lock.withCriticalSection { schedule = s }
         store.set(try? JSONEncoder().encode(s), forKey: StoreKey.attestation)
     }

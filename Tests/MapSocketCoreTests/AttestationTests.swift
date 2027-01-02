@@ -527,8 +527,10 @@ final class AttestationTests: XCTestCase {
         gate.open()
         let outcome = await a.waitUntilIdle()
         XCTAssertEqual(outcome, .cancelled)
-        XCTAssertEqual(a.currentSchedule, AttestationSchedule(), "no failure counted, no backoff")
-        XCTAssertNil(store.data(forKey: StoreKey.attestation))
+        XCTAssertNil(a.currentSchedule.nextAttemptAt, "no backoff, and the hold given back")
+        XCTAssertEqual(a.currentSchedule.failures, 0, "no failure counted")
+        let saved = try JSONDecoder().decode(AttestationSchedule.self, from: XCTUnwrap(store.data(forKey: StoreKey.attestation)))
+        XCTAssertEqual(saved, a.currentSchedule)
         XCTAssertEqual(keys.loadKey(), AttestationKey(keyId: "k1", attested: false), "the key is kept")
     }
 
@@ -603,6 +605,92 @@ final class AttestationTests: XCTestCase {
         let secondOutcome = await secondAttestor.waitUntilIdle()
         XCTAssertNil(secondOutcome, "the suspended client never started an attempt")
         XCTAssertEqual(MockURLProtocol.requests(path: challengePath).count, 1)
+    }
+
+    // MARK: Schedule owner and the hold
+
+    func testAnotherKeyOrBaseUrlIsAFreshSetup() async throws {
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        let first = await a.attempt()
+        XCTAssertEqual(first, .verdict(.passed))
+        let sameProject = try XCTUnwrap(try client().attestor)
+        let notDue = await sameProject.attempt()
+        XCTAssertEqual(notDue, .notDue, "same key and base URL: the verdict stands")
+
+        // pk_test → pk_live: another project, due at once.
+        let live = try XCTUnwrap(try makeClient(key: "pk_live_other", store: store, clock: clock, attestation: true,
+                                                appAttest: fake, keyStore: keys).attestor)
+        XCTAssertNil(live.currentSchedule.nextAttemptAt)
+        XCTAssertNil(live.currentSchedule.verifiedUserId)
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce2))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        let second = await live.attempt()
+        XCTAssertEqual(second, .verdict(.passed))
+        XCTAssertEqual(MockURLProtocol.requests(path: challengePath).count, 2)
+        let raw = try XCTUnwrap(store.data(forKey: StoreKey.attestation))
+        XCTAssertFalse(String(decoding: raw, as: UTF8.self).contains("pk_live_other"), "the key itself is never stored")
+    }
+
+    func testAScheduleSavedWithoutAnOwnerIsAFreshSetupOnce() async throws {
+        let legacy = #"{"nextAttemptAt":\#(clock.now.addingTimeInterval(20_000).timeIntervalSinceReferenceDate),"failures":0,"verifiedUserId":"u1"}"#
+        store.set(Data(legacy.utf8), forKey: StoreKey.attestation)
+        let a = try attestor()
+        XCTAssertNil(a.currentSchedule.nextAttemptAt, "no owner: due at once")
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        let outcome = await a.attempt()
+        XCTAssertEqual(outcome, .verdict(.passed))
+        let again = try XCTUnwrap(try client().attestor)
+        let notDue = await again.attempt()
+        XCTAssertEqual(notDue, .notDue, "saved with its owner now")
+    }
+
+    func testARunCutShortHoldsOffTheNextOneForAnHour() async throws {
+        let gate = Gate()
+        fake.gate = gate
+        let c = try client()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        c.attestIfDue()
+        try await waitUntilParkedInAppAttest()
+        // The app is killed here: only what was saved before App Attest survives.
+        let saved = try JSONDecoder().decode(AttestationSchedule.self, from: XCTUnwrap(store.data(forKey: StoreKey.attestation)))
+        XCTAssertEqual(saved.nextAttemptAt, clock.now.addingTimeInterval(3600), "a 1 h hold")
+        XCTAssertEqual(saved.failures, 0, "the hold isn't a failure")
+        let relaunched = try XCTUnwrap(try client().attestor)
+        let outcome = await relaunched.attempt()
+        XCTAssertEqual(outcome, .notDue, "the next wake-up doesn't start a second challenge")
+        XCTAssertEqual(MockURLProtocol.requests(path: challengePath).count, 1)
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        gate.open()
+        _ = await c.attestor?.waitUntilIdle()
+    }
+
+    func testTheHoldKeepsTheVerdictAndIsReplacedByTheOutcome() async throws {
+        let a = try attestor()
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce1))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        _ = await a.attempt()
+        let verdict = a.currentSchedule
+        // Renewal time: the hold keeps verifiedUserId and lifetime while the renewal runs, and the new verdict replaces it.
+        clock.advance(86_400 - 8640)
+        let gate = Gate()
+        fake.gate = gate
+        MockURLProtocol.respond(path: challengePath, 200, json: challengeJSON(nonce2, expiresAt: ISO8601.string(from: clock.now.addingTimeInterval(300))))
+        MockURLProtocol.respond(path: attestPath, 200, json: verdictJSON("passed", expiresAt: clock.now.addingTimeInterval(86_400)))
+        let running = Task { await a.attempt() }
+        for _ in 0..<400 where fake.calls.count < 2 { try await Task.sleep(nanoseconds: 5_000_000) }
+        for _ in 0..<400 where MockURLProtocol.requests(path: challengePath).count < 2 { try await Task.sleep(nanoseconds: 5_000_000) }
+        let held = a.currentSchedule
+        XCTAssertEqual(held.nextAttemptAt, clock.now.addingTimeInterval(3600))
+        XCTAssertEqual(held.verifiedUserId, verdict.verifiedUserId)
+        XCTAssertEqual(held.lifetime, verdict.lifetime)
+        XCTAssertEqual(held.failures, verdict.failures)
+        gate.open()
+        let outcome = await running.value
+        XCTAssertEqual(outcome, .verdict(.passed))
+        XCTAssertNotEqual(a.currentSchedule.nextAttemptAt, clock.now.addingTimeInterval(3600), "the outcome replaced the hold")
     }
 
     func testAttestorsInOneProcessShareTheSavedSchedule() async throws {

@@ -105,7 +105,10 @@ public final class MapSocketClient {
             if attestationKeyStore == nil {
                 logger.log(.warning, "No attestation key store given; the App Attest key lasts only until the app quits.")
             }
+            // The project the schedule belongs to, without storing the key itself.
+            let owner = SHA256Digest.hash(Data("\(key)|\(options.baseUrl.absoluteString)".utf8)).base64EncodedString()
             self.attestor = DeviceAttestor(
+                owner: owner,
                 provider: attestProvider,
                 keyStore: attestationKeyStore ?? InMemoryAttestationKeyStore(),
                 store: store,

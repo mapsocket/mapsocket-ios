@@ -32,6 +32,11 @@
   old one ends, while the suspended client's attestor starts no more attempts. The install's `deviceId` is created
   once even when attestation and a track call first ask for it at the same time. The Keychain store changes its item
   in place, so a failed write never loses the key it had.
+- The attestation schedule belongs to the project: after `initialize` with another publishable key or `baseUrl`
+  (pk_test then pk_live, say) the device attests again at once instead of waiting for the old verdict's renewal. Only a
+  SHA-256 of "key|baseUrl" is saved, never the key. Each attempt first saves a 1 h hold, which its outcome replaces,
+  so an attempt cut short in the background doesn't start a new challenge on every wake-up; a cancelled attempt gives
+  the hold back.
 - `user.fraud` never fails a track response: a missing or null `device.verdict` decodes as `.unknown`, other missing,
   null or mistyped fields as nil, and a `device` that isn't an object as no device.
 - **Tested with fakes only.** The App Attest flow is covered by unit tests with a fake App Attest provider and a
