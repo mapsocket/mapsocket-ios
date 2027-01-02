@@ -257,8 +257,113 @@ public struct TrackedUser: Codable, Equatable, Sendable {
     /// have no `metadata`.
     public let trip: Trip?
     public let metadata: [String: JSONValue]?
+    /// ISO-8601. The stored location's own time: the `recordedAt` the fix was sent with (taken as now if it was more
+    /// than 5 minutes ahead). Nil from servers that don't send it.
+    public let recordedAt: String?
+    /// ISO-8601. When MapSocket last received a fix for this user, by the server's clock (not the fix's `recordedAt`).
     public let lastSeenAt: String?
     public let updatedAt: String?
+    /// Fraud check state for this user; nil when the API didn't send it.
+    public let fraud: UserFraud?
+}
+
+/// `user.fraud` in a track response.
+///
+/// The SDK's publishable key gets only `passed` and `device` here; the score, level, signals, reasons, block and
+/// bypass state and network facts go to secret-key calls, webhooks and `GET /v1/fraud/users/{userId}` on your server.
+/// Both fields are optional and anything else in the object is ignored, so decoding never fails on what the server
+/// leaves out or adds.
+public struct UserFraud: Codable, Equatable, Sendable {
+    /// The user's overall fraud check result, when the API sends one.
+    public let passed: Bool?
+    /// The latest device attestation (App Attest on iOS); nil when the device hasn't been attested.
+    public let device: DeviceAttestation?
+}
+
+/// `user.fraud.device`: the server's verdict on the device's last attestation.
+public struct DeviceAttestation: Codable, Equatable, Sendable {
+    /// `ios` or `android`.
+    public let platform: String?
+    public let verdict: AttestationVerdict
+    /// ISO-8601.
+    public let attestedAt: String?
+    /// ISO-8601; nil for `unknown`.
+    public let expiresAt: String?
+}
+
+// Lenient decoding for `user.fraud`: it rides on every track response, so a field that is missing, null or of an
+// unexpected type must never make the whole response (or a queued replay) fail to decode. Each field is read on its
+// own and falls back to nil (or `.unknown` for a missing verdict); a `device` that isn't an object is nil, and a
+// `fraud` that isn't one decodes as empty.
+extension UserFraud {
+    private enum CodingKeys: String, CodingKey {
+        case passed, device
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try? decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            passed: (try? c?.decodeIfPresent(Bool.self, forKey: .passed)) ?? nil,
+            device: (try? c?.decodeIfPresent(DeviceAttestation.self, forKey: .device)) ?? nil
+        )
+    }
+}
+
+extension DeviceAttestation {
+    private enum CodingKeys: String, CodingKey {
+        case platform, verdict, attestedAt, expiresAt
+    }
+
+    /// A missing or null `verdict` decodes as `.unknown`; a string this SDK doesn't know stays `.other(raw)`. Throws
+    /// only when `device` isn't an object at all, which `UserFraud` then reads as no device.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            platform: (try? c.decodeIfPresent(String.self, forKey: .platform)) ?? nil,
+            verdict: ((try? c.decodeIfPresent(String.self, forKey: .verdict)) ?? nil).map(AttestationVerdict.init(rawValue:))
+                ?? .unknown,
+            attestedAt: (try? c.decodeIfPresent(String.self, forKey: .attestedAt)) ?? nil,
+            expiresAt: (try? c.decodeIfPresent(String.self, forKey: .expiresAt)) ?? nil
+        )
+    }
+}
+
+/// A device attestation verdict. Unknown values decode as `.other(rawValue)` instead of failing.
+public enum AttestationVerdict: Equatable, Hashable, Codable, CustomStringConvertible, Sendable {
+    case passed
+    case failed
+    case unknown
+    case other(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "passed": self = .passed
+        case "failed": self = .failed
+        case "unknown": self = .unknown
+        default: self = .other(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .passed: return "passed"
+        case .failed: return "failed"
+        case .unknown: return "unknown"
+        case .other(let raw): return raw
+        }
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(rawValue: try container.decode(String.self))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 /// `POST /v1/track` response: the user after this location and what changed.

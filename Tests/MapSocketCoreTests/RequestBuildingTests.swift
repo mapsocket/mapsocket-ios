@@ -257,4 +257,18 @@ final class RequestBuildingTests: XCTestCase {
         ]))
         XCTAssertNil(JSONValue(any: Date()))
     }
+
+    func testDeviceIdIsCreatedOnceUnderConcurrentFirstUse() {
+        for _ in 0..<20 {
+            let store = InMemoryStore()
+            let ids = NSLock()
+            var seen = Set<String>()
+            DispatchQueue.concurrentPerform(iterations: 16) { _ in
+                let id = MapSocketClient.deviceId(in: store)
+                ids.withCriticalSection { _ = seen.insert(id) }
+            }
+            XCTAssertEqual(seen.count, 1)
+            XCTAssertEqual(seen.first, store.string(forKey: StoreKey.deviceId))
+        }
+    }
 }

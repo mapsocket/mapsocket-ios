@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased
+
+- Track calls send `timeZone`, the device's IANA time zone (`TimeZone.autoupdatingCurrent.identifier`, which
+  follows zone changes while the app runs), for MapSocket's time-zone mismatch check; left out when empty.
+- Device attestation with Apple's App Attest, opt-in with `MapSocketOptions(attestation: true)` (default off; nothing
+  changes for existing apps). One key per install, its key id in the Keychain (this device only); attested once, then
+  assertions, against `POST /v1/fraud/challenge` and `POST /v1/fraud/attest`. Runs in the background at start-up and
+  shortly before the verdict expires (`max(10 min, 10 %` of its lifetime, from server times), with backoff (1 h
+  doubling to 24 h; 24 h when the project isn't set up or the plan doesn't include it), re-keys once on `DCError.invalidKey` or `409 attestation_key_unknown`, never delays tracking,
+  and skips silently in the Simulator, on a Mac and on unsupported devices. Needs the App Attest capability and the
+  Team ID and bundle ID in the MapSocket dashboard (see the README).
+- Track responses decode `user.fraud` as `TrackedUser.fraud`: `passed` and `device` (`platform`, `verdict`,
+  `attestedAt`, `expiresAt`). That is all a publishable key now gets in `user.fraud`; both are optional and other
+  fields are ignored, so the reduced object and the whole one (secret key, webhooks) both decode.
+- `TrackedUser.recordedAt`: the stored location's own time. `lastSeenAt` is documented as the server's clock when
+  the fix arrived.
+- README: a `429 rate_limited` from `POST /v1/fraud/challenge` (10 a minute per device, 60 per client address) or
+  `/attest` backs off (the usual ladder from 1 h, or `Retry-After` if longer) and keeps the key; this was already the
+  behaviour.
+- New public API: `MapSocketOptions.attestation`, `MapSocketClient.attestIfDue()`, `AppAttestProvider`,
+  `AppAttestError`, `AppleAppAttestProvider`, `AttestationKey`, `AttestationKeyStore`, `KeychainAttestationKeyStore`,
+  `InMemoryAttestationKeyStore`, `AttestationKeyStoreError`, `AttestationTiming`, `UserFraud`, `DeviceAttestation`,
+  `AttestationVerdict`, `TrackRequest.timeZone`, and new error codes (`invalid_input`, `attestation_off`, `attestation_not_configured`,
+  `invalid_nonce`, `invalid_attestation`, `attestation_key_unknown`).
+- Attestation and its key: the key is kept after Apple's `serverUnavailable` (`AppAttestError.serverUnavailable`) and
+  discarded after any other App Attest error, so the next attempt starts from a new key. `AttestationKeyStore`'s
+  methods throw: the Keychain store reports a Keychain it can't read (for example before the first unlock after a
+  reboot) instead of treating it as "no key", and the attempt backs off without making a new key. A cancelled attempt
+  (a second `initialize` while one runs) isn't counted as a failure, and the new client's attempt starts as soon as the
+  old one ends, while the suspended client's attestor starts no more attempts. The install's `deviceId` is created
+  once even when attestation and a track call first ask for it at the same time. The Keychain store changes its item
+  in place, so a failed write never loses the key it had.
+- The attestation schedule belongs to the project: after `initialize` with another publishable key or `baseUrl`
+  (pk_test then pk_live, say) the device attests again at once instead of waiting for the old verdict's renewal. Only a
+  SHA-256 of "key|baseUrl" is saved, never the key. Each attempt first saves a 1 h hold, which its outcome replaces,
+  so an attempt cut short in the background doesn't start a new challenge on every wake-up; a cancelled attempt gives
+  the hold back.
+- `user.fraud` never fails a track response: a missing or null `device.verdict` decodes as `.unknown`, other missing,
+  null or mistyped fields as nil, and a `device` that isn't an object as no device.
+- **Tested with fakes only.** The App Attest flow is covered by unit tests with a fake App Attest provider and a
+  mocked HTTP layer; the `DCAppAttestService` code compiles for iOS devices but has not yet run on a real device
+  against the live API. A real-device check (development and production App Attest environments) is needed before
+  relying on it.
+
 ## 0.2.0 — 2026-12-28
 
 - `getElevationProfile(_:sampling:units:)` and `getElevationProfile(polyline:precision:sampling:units:)`
